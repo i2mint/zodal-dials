@@ -137,6 +137,20 @@ nameSong(words, { settings: sectionOf(store, 'naming', namingSettingsSchema) });
 
 The section's facet comes first (its heading) and the component's own facets follow (`facets: 'replace'` drops them). `sectionOf` takes a store, a resolution or a values map; a value the component's schema rejects falls back to its default.
 
+## One object-valued setting, described by its leaves (`describeLeaves`)
+
+A plugin that owns one setting whose value is a whole object gets a control per leaf, each knowing its path:
+
+```ts
+import { describeLeaves, valueAtPath } from '@zodal/dials-ui';
+
+const gadget = z.object({ enabled: z.boolean().default(true), pads: z.object({ size: z.number().min(1).max(10).default(4) }) });
+const leaves = describeLeaves(gadget, { prefix: 'gadget' }); // [{ path: 'gadget.enabled', widget: 'switch', ... }, { path: 'gadget.pads.size', widget: 'slider', segments: ['gadget','pads','size'], ... }]
+valueAtPath(effective.gadget, leaves[1].segments.slice(1)); // read one leaf out of the setting's value
+```
+
+The schema may be wrapped (`.default()`, `.optional()`, `.nullable()`, `.prefault()`, `.catch()`, `.readonly()`, `.pipe()`; `unwrapObjectSchema` finds the object). Nested objects are flattened by path; arrays and records stay one structured field; hidden leaves are left out; a leaf's default is the one the setting declares for it. A leaf also takes what the groups and the setting above it say: read-only, advanced, their facets, optional (so not required), and above all a secret one (by `.meta()` or by name, in a group, the setting or the whole dotted `prefix`, as the host judges its key) makes every leaf under it secret, with no plaintext default. Keep secret leaves out of an object-valued setting that the host also stores: `defineDials` treats a whole setting that holds a secret as secret and masks it as one value. A schema that contains itself, or is built afresh on every access, stops at the repeat (or after 32 groups) as one structured field. Write a leaf with a path-based set of your own (or `segments`, when a key contains a dot).
+
 ## The `.meta()` keys a settings form reads
 
 | key | effect |
