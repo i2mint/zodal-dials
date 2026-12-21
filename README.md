@@ -184,6 +184,10 @@ const { effective, provenance } = resolvePlan(plan, [{ scope: 'user', layer: sav
 
 The result equals `dials.resolve(stack, options)` (masking included). Values are not validated on this path, so use it for layers validated when they were written.
 
+## Two peers, no precedence (`combine`)
+
+Layers are ordered: the higher one wins. For two **peers** (two saved views, two profiles) there is no order, so `combine(a, b, { mode: 'union' | 'intersection' })` returns what they agree on and the **conflicts** as part of the result (path, both values, sources), with per-key strategies (sets, ordered lists, a filter's own algebra); `resolveConflicts` settles them. It is also in the zod-free entry. See [`docs/combine.md`](docs/combine.md).
+
 ## Status
 
 **Design phase.** This repo currently holds the research corpus ([`docs/research/`](docs/research/)), the design plan, and the agent dev toolkit. No package code yet — the first build checkpoint is `@zodal/dials-core` (the cascade keystone). Nothing is published to npm.

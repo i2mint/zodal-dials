@@ -36,6 +36,8 @@ export type {
 export { resolve } from './cascade.js';
 export type { ResolveOptions } from './cascade.js';
 
+export { combine, resolveConflicts, combineStrategyFrom, pathKey } from './combine.js';
+export type { CombineMode, CombineStrategy, CombineAnswer, CombineOptions, CombineConflict, CombineResult, ConflictChoice } from './combine.js';
 export { mergeValues } from './merge.js';
 
 export {
