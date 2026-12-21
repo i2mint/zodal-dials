@@ -54,6 +54,9 @@ export type { RendererRegistry, RendererTester } from './registry.js';
 export { describeSettings } from './introspect.js';
 export type { DescribeOptions } from './introspect.js';
 
+export { describeLeaves, unwrapObjectSchema, valueAtPath } from './leaves.js';
+export type { DescribeLeavesOptions, LeafFieldConfig, LeafPath } from './leaves.js';
+
 export { toGroups } from './facets.js';
 export type { FacetDef, GroupingOptions } from './facets.js';
 

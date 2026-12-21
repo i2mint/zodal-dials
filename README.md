@@ -137,6 +137,20 @@ nameSong(words, { settings: sectionOf(store, 'naming', namingSettingsSchema) });
 
 The section's facet comes first (its heading) and the component's own facets follow (`facets: 'replace'` drops them). `sectionOf` takes a store, a resolution or a values map; a value the component's schema rejects falls back to its default.
 
+## One object-valued setting, described by its leaves (`describeLeaves`)
+
+A plugin that owns one setting whose value is a whole object gets a control per leaf, each knowing its path:
+
+```ts
+import { describeLeaves, valueAtPath } from '@zodal/dials-ui';
+
+const gadget = z.object({ enabled: z.boolean().default(true), pads: z.object({ size: z.number().min(1).max(10).default(4) }) });
+const leaves = describeLeaves(gadget, { prefix: 'gadget' }); // [{ path: 'gadget.enabled', widget: 'switch', ... }, { path: 'gadget.pads.size', widget: 'slider', segments: ['gadget','pads','size'], ... }]
+valueAtPath(effective.gadget, leaves[1].segments.slice(1)); // read one leaf out of the setting's value
+```
+
+The schema may be wrapped (`.default()`, `.optional()`, `.nullable()`, `.prefault()`, `.catch()`, `.readonly()`, `.pipe()`; `unwrapObjectSchema` finds the object). Nested objects are flattened by path; arrays and records stay one structured field; hidden leaves are left out; a leaf's default is the one the setting declares for it. Write a leaf with a path-based set of your own (or `segments`, when a key contains a dot).
+
 ## The `.meta()` keys a settings form reads
 
 | key | effect |
