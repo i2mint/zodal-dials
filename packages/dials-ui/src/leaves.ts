@@ -10,9 +10,11 @@
  */
 
 import { z } from 'zod';
-import { defineDials } from '@zodal/dials-core';
+import { classifySensitivity, defineDials, readMeta } from '@zodal/dials-core';
+import type { Sensitivity } from '@zodal/dials-core';
 import { unwrapZodSchema } from '@zodal/core';
 import { describeSettings } from './introspect.js';
+import { widgetKindFor } from './widgets.js';
 import type { SettingFieldConfig } from './types.js';
 
 /** A leaf of an object-valued setting: its field config, plus where it lives. */
@@ -71,18 +73,58 @@ export function valueAtPath(effective: unknown, path: LeafPath): unknown {
   return current;
 }
 
+/** What a leaf takes from the groups above it (and from the setting itself). */
+interface Inherited {
+  sensitivity: Sensitivity;
+  readOnly: boolean;
+  advanced: boolean;
+  /** The group or the setting may be absent, so a leaf under it is not required. */
+  optional: boolean;
+  facets: string[];
+}
+
+const RANK: Record<Sensitivity, number> = { public: 0, sensitive: 1, secret: 2 };
+const stricter = (a: Sensitivity, b: Sensitivity): Sensitivity => (RANK[a] >= RANK[b] ? a : b);
+
+/** A group's or setting's own sensitivity: its `.meta()` override, else its name. Not by what it holds
+ *  (a `host` next to an `apiKey` stays public: the leaf is classified on its own). */
+function ownSensitivity(key: string, schema: z.ZodType): Sensitivity {
+  const meta = readMeta(schema);
+  if (meta.secret === true || meta.sensitivity === 'secret') return 'secret';
+  if (meta.sensitivity === 'sensitive') return 'sensitive';
+  if (meta.sensitivity === 'public') return 'public';
+  return classifySensitivity(key);
+}
+
+const metaFacets = (meta: Record<string, unknown>): string[] => (Array.isArray(meta.facets) ? meta.facets.map((f) => String(f)) : []);
+const unique = (values: string[]): string[] => [...new Set(values)];
+
 /**
  * `describeSettings` walked to the leaves of one object-valued setting. Nested objects are
- * flattened by path; arrays, records and anything else stay one field (`isStructured`). A hidden
- * leaf, or a hidden group with everything in it, is left out. Returns `[]` when the schema is not
- * an object. A leaf's default is the one the setting declares for it (`.default({ pads: { size: 3 } })`
- * on the object), else the leaf's own.
+ * flattened by path; arrays, records and anything else stay one field (`isStructured`), and so does
+ * an object that contains itself. A hidden leaf, or a hidden group with everything in it, is left
+ * out; a leaf is read-only, advanced, secret, not required and in the facets of the groups and the
+ * setting above it. Returns `[]` when the schema is not an object (render it as one field). A leaf's
+ * default is the one the setting declares for it (`.default({ pads: { size: 3 } })` on the object)
+ * when the leaf accepts it, else the leaf's own.
+ *
+ * Paths are dotted: a key that contains a dot is ambiguous in `path`, so use `segments`.
  */
 export function describeLeaves(schema: z.ZodType, options: DescribeLeavesOptions = {}): LeafFieldConfig[] {
   const root = unwrapObjectSchema(schema);
   if (!root) return [];
+  const base = toSegments(options.prefix);
+  const meta = readMeta(schema);
+  if (meta.hidden === true) return [];
   const declared = schema.safeParse(undefined);
-  return walk(root, toSegments(options.prefix), declared.success ? declared.data : undefined, options.facets);
+  const inherited: Inherited = {
+    sensitivity: ownSensitivity(base[base.length - 1] ?? '', schema),
+    readOnly: meta.readOnly === true || meta.editable === false,
+    advanced: meta.advanced === true || metaFacets(meta).includes('advanced'),
+    optional: declared.success,
+    facets: metaFacets(meta),
+  };
+  return walk(root, base, declared.success ? declared.data : undefined, options.facets, inherited, new Set());
 }
 
 function walk(
@@ -90,26 +132,59 @@ function walk(
   base: string[],
   declared: unknown,
   facets: Record<string, string[]> | undefined,
+  inherited: Inherited,
+  path: Set<z.ZodObject<z.ZodRawShape>>,
 ): LeafFieldConfig[] {
   const dials = defineDials(object);
   const shape = (object as unknown as { _zod: { def: { shape: Record<string, z.ZodType> } } })._zod.def.shape;
+  const facetsAt = (segments: string[]): string[] => {
+    const key = segments.join('.');
+    return facets && Object.hasOwn(facets, key) ? facets[key]! : [];
+  };
   const level = describeSettings(dials, {
-    facets: facets && Object.fromEntries(Object.keys(shape).map((key) => [key, facets[[...base, key].join('.')] ?? []])),
+    facets: facets && Object.fromEntries(Object.keys(shape).map((key) => [key, facetsAt([...base, key])])),
   });
+  const here = new Set(path).add(object);
   const leaves: LeafFieldConfig[] = [];
   for (const field of level) {
     if (field.hidden) continue;
     const segments = [...base, field.key];
-    const own = shape[field.key];
-    const nested = own ? unwrapObjectSchema(own) : null;
-    const declaredHere = valueAtPath(declared, [field.key]);
-    if (nested) {
-      const here = own!.safeParse(undefined);
-      leaves.push(...walk(nested, segments, declaredHere ?? (here.success ? here.data : undefined), facets));
+    const own = shape[field.key]!;
+    const nested = unwrapObjectSchema(own);
+    const declaredHere = Object.hasOwn(Object(declared), field.key) ? valueAtPath(declared, [field.key]) : undefined;
+    const group: Inherited = {
+      sensitivity: stricter(inherited.sensitivity, ownSensitivity(field.key, own)),
+      readOnly: inherited.readOnly || field.readOnly,
+      advanced: inherited.advanced || field.advanced,
+      optional: inherited.optional || own.safeParse(undefined).success,
+      facets: unique([...inherited.facets, ...field.facets]),
+    };
+    if (nested && !here.has(nested) && segments.length < MAX_DEPTH) {
+      const own0 = own.safeParse(undefined);
+      leaves.push(...walk(nested, segments, declaredHere ?? (own0.success ? own0.data : undefined), facets, group, here));
       continue;
     }
-    const withDefault = field.sensitivity === 'secret' || declaredHere === undefined ? field : { ...field, defaultValue: declaredHere, required: false };
-    leaves.push({ ...withDefault, path: segments.join('.'), segments });
+    // a leaf: it takes the stricter sensitivity, and the groups' read-only, advanced, facets and optionality
+    const sensitivity = stricter(field.sensitivity, inherited.sensitivity);
+    const accepted = declaredHere !== undefined && own.safeParse(declaredHere).success;
+    let leaf: SettingFieldConfig = {
+      ...field,
+      sensitivity,
+      readOnly: field.readOnly || inherited.readOnly,
+      advanced: field.advanced || inherited.advanced,
+      facets: unique([...inherited.facets, ...field.facets]),
+      required: field.required && !inherited.optional && !accepted,
+      ...(accepted ? { defaultValue: declaredHere } : {}),
+    };
+    if (sensitivity !== field.sensitivity && sensitivity === 'secret') {
+      leaf = { ...leaf, widget: 'secret', defaultValue: undefined };
+    } else if (sensitivity !== field.sensitivity) {
+      leaf = { ...leaf, widget: widgetKindFor({ zodType: field.zodType, sensitivity, bounds: field.bounds, enumValues: field.enumValues, metaWidget: readMeta(own).editWidget }) };
+    }
+    if (sensitivity === 'secret') leaf = { ...leaf, defaultValue: undefined }; // never a secret's plaintext
+    leaves.push({ ...leaf, path: segments.join('.'), segments });
   }
   return leaves;
 }
+
+const MAX_DEPTH = 16;

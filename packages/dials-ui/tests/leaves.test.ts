@@ -112,4 +112,69 @@ describe('describeLeaves', () => {
     expect(s[0].sensitivity).toBe('secret');
     expect(s[0].defaultValue).toBeUndefined();
   });
+
+  describe('what a leaf takes from the groups and the setting above it', () => {
+    const leafOf = (schema: z.ZodType, path: string, options = {}) => describeLeaves(schema, options).find((l) => l.path === path)!;
+
+    it('a secret-named group makes its leaves secret, with no plaintext default', () => {
+      const l = leafOf(z.object({ password: z.object({ value: z.string().default('pw') }) }), 'password.value');
+      expect(l.sensitivity).toBe('secret');
+      expect(l.widget).toBe('secret');
+      expect(l.defaultValue).toBeUndefined();
+    });
+
+    it('a group, the setting or the prefix marked secret (meta or name) does the same', () => {
+      const inner = z.object({ value: z.string().default('sk-live') });
+      const cases: [z.ZodType, object][] = [
+        [z.object({ creds: inner.meta({ secret: true }) }), {}],
+        [z.object({ creds: inner }).meta({ secret: true }), {}],
+        [z.object({ creds: inner }), { prefix: 'apiKey' }],
+        [z.object({ creds: inner.meta({ sensitivity: 'secret' }) }), {}],
+      ];
+      for (const [schema, options] of cases) {
+        const l = describeLeaves(schema, options)[0];
+        expect(l.sensitivity).toBe('secret');
+        expect(l.defaultValue).toBeUndefined();
+      }
+      expect(leafOf(z.object({ g: z.object({ v: z.string().default('x') }).meta({ sensitivity: 'sensitive' }) }), 'g.v').sensitivity).toBe('sensitive');
+    });
+
+    it("a leaf next to a secret one stays public: only the group's own meta and name count, not what it holds", () => {
+      const s = describeLeaves(z.object({ auth: z.object({ host: z.string().default('h'), apiKey: z.string().optional() }) }));
+      expect(s.find((l) => l.path === 'auth.host')).toMatchObject({ sensitivity: 'public', defaultValue: 'h' });
+      expect(s.find((l) => l.path === 'auth.apiKey')?.sensitivity).toBe('secret');
+    });
+
+    it('read-only, advanced, facets and optionality come down from groups and the setting', () => {
+      const g = z.object({ n: z.number() }).meta({ readOnly: true, facets: ['layout', 'advanced'] });
+      const l = leafOf(z.object({ g }), 'g.n');
+      expect(l).toMatchObject({ readOnly: true, advanced: true });
+      expect(l.facets).toEqual(expect.arrayContaining(['layout', 'advanced']));
+      expect(leafOf(z.object({ g: z.object({ n: z.number() }) }).meta({ readOnly: true }), 'g.n').readOnly).toBe(true);
+      expect(leafOf(z.object({ g: z.object({ n: z.number() }) }), 'g.n').required).toBe(true);
+      expect(leafOf(z.object({ g: z.object({ n: z.number() }).optional() }), 'g.n').required).toBe(false);
+      expect(describeLeaves(z.object({ n: z.number() }).meta({ hidden: true }))).toEqual([]);
+    });
+
+    it('a schema that contains itself stops there as one structured field instead of overflowing', () => {
+      const Node: z.ZodObject<z.ZodRawShape> = z.object({
+        label: z.string().default('x'),
+        get child() {
+          return Node.optional();
+        },
+      } as never);
+      const leaves = describeLeaves(Node);
+      expect(leaves.map((l) => l.path)).toEqual(['label', 'child']);
+      expect(leaves.find((l) => l.path === 'child')?.isStructured).toBe(true);
+    });
+
+    it('a declared default the leaf rejects is not reported as its default', () => {
+      const s = z.object({ n: z.number().min(1).max(10).default(4) }).default({ n: 99 });
+      expect(describeLeaves(s)[0].defaultValue).toBe(4);
+    });
+
+    it('a facets map with a key like toString does not break the lookup', () => {
+      expect(() => describeLeaves(z.object({ toString: z.string().optional() }), { facets: {} })).not.toThrow();
+    });
+  });
 });

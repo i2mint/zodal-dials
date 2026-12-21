@@ -149,7 +149,7 @@ const leaves = describeLeaves(gadget, { prefix: 'gadget' }); // [{ path: 'gadget
 valueAtPath(effective.gadget, leaves[1].segments.slice(1)); // read one leaf out of the setting's value
 ```
 
-The schema may be wrapped (`.default()`, `.optional()`, `.nullable()`, `.prefault()`, `.catch()`, `.readonly()`, `.pipe()`; `unwrapObjectSchema` finds the object). Nested objects are flattened by path; arrays and records stay one structured field; hidden leaves are left out; a leaf's default is the one the setting declares for it. Write a leaf with a path-based set of your own (or `segments`, when a key contains a dot).
+The schema may be wrapped (`.default()`, `.optional()`, `.nullable()`, `.prefault()`, `.catch()`, `.readonly()`, `.pipe()`; `unwrapObjectSchema` finds the object). Nested objects are flattened by path; arrays and records stay one structured field; hidden leaves are left out; a leaf's default is the one the setting declares for it. A leaf also takes what the groups and the setting above it say: read-only, advanced, their facets, optional (so not required), and above all a secret one (by `.meta()` or by name, in a group, the setting or the last prefix segment) makes every leaf under it secret, with no plaintext default. Keep secret leaves out of an object-valued setting that the host also stores: `defineDials` treats a whole setting that holds a secret as secret and masks it as one value. A schema that contains itself stops at the repeat as one structured field. Write a leaf with a path-based set of your own (or `segments`, when a key contains a dot).
 
 ## The `.meta()` keys a settings form reads
 
