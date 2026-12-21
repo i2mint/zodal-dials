@@ -46,7 +46,7 @@ export function unwrapObjectSchema(schema: z.ZodType): z.ZodObject<z.ZodRawShape
   const chain = wrapperChain(schema);
   const last = chain[chain.length - 1]!;
   if (last instanceof z.ZodObject) return last as z.ZodObject<z.ZodRawShape>;
-  // Not a wrapper this module knows: let zodal's unwrap try (a union with one real member, say).
+  // Not a wrapper this module knows: zodal's unwrap gets one more try.
   const fallback = unwrapZodSchema(last);
   return fallback !== last && fallback instanceof z.ZodObject ? (fallback as z.ZodObject<z.ZodRawShape>) : null;
 }
@@ -93,13 +93,35 @@ interface Inherited {
 const RANK: Record<Sensitivity, number> = { public: 0, sensitive: 1, secret: 2 };
 const stricter = (a: Sensitivity, b: Sensitivity): Sensitivity => (RANK[a] >= RANK[b] ? a : b);
 
+/**
+ * Every layer a `.meta()` could sit on: the wrappers, BOTH sides of a pipe (`.pipe()`, `z.preprocess`) and
+ * what a `z.lazy` returns. Fail-safe for secrecy, so a secret meta on the output side is seen too.
+ */
+function metaLayers(schema: z.ZodType): z.ZodType[] {
+  const seen = new Set<z.ZodType>();
+  const visit = (node: z.ZodType | undefined, depth: number): void => {
+    if (!node || seen.has(node) || depth > MAX_UNWRAP_DEPTH) return;
+    seen.add(node);
+    const def = (node as unknown as { _zod?: { def?: { type?: string; innerType?: z.ZodType; in?: z.ZodType; out?: z.ZodType; getter?: () => z.ZodType } } })._zod?.def;
+    if (!def) return;
+    if (def.type === 'pipe') {
+      visit(def.in, depth + 1);
+      visit(def.out, depth + 1);
+    } else if (def.type === 'lazy' && typeof def.getter === 'function') {
+      visit(def.getter(), depth + 1);
+    } else if (WRAPPERS.has(def.type ?? '')) visit(def.innerType, depth + 1);
+  };
+  visit(schema, 0);
+  return [...seen];
+}
+
 /** A node's own sensitivity: the strictest `.meta()` override on any wrapper layer (`.readonly()`, `.catch()`,
  *  `.pipe()` ... hide an inner meta from `readMeta`), else its name (`key` is the whole dotted path, so
  *  `api` > `key` is `api.key`, as the host judges a flat key). Not by what it holds: a `host` next to an
  *  `apiKey` stays public, the leaf is classified on its own. */
 function ownSensitivity(key: string, schema: z.ZodType): Sensitivity {
   let explicit: Sensitivity | undefined;
-  for (const layer of [...wrapperChain(schema), schema]) {
+  for (const layer of metaLayers(schema)) {
     const meta = readMeta(layer);
     const here: Sensitivity | undefined =
       meta.secret === true || meta.sensitivity === 'secret' ? 'secret' : meta.sensitivity === 'sensitive' ? 'sensitive' : meta.sensitivity === 'public' ? 'public' : undefined;
@@ -199,6 +221,8 @@ function walk(
     } else if (sensitivity !== field.sensitivity) {
       leaf = { ...leaf, widget: widgetKindFor({ zodType: field.zodType, sensitivity, bounds: field.bounds, enumValues: field.enumValues, metaWidget: readMeta(own).editWidget }) };
     }
+    // a group cut off by the budget stays one structured field: its default may hold a secret nested inside, so drop it
+    if (nested) leaf = { ...leaf, defaultValue: undefined };
     if (sensitivity === 'secret') leaf = { ...leaf, defaultValue: undefined }; // never a secret's plaintext
     leaves.push({ ...leaf, path: segments.join('.'), segments });
   }

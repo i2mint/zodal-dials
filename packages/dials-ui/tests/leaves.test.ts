@@ -240,5 +240,30 @@ describe('describeLeaves', () => {
         expect(top, `${name} (the setting itself)`).toMatchObject({ sensitivity: 'secret', defaultValue: undefined });
       }
     });
+
+    it('a secret meta on the output side of a pipe, in z.preprocess or inside z.lazy is seen too', () => {
+      const secret = z.string().meta({ secret: true });
+      const cases: Record<string, z.ZodType> = {
+        pipeOut: z.string().pipe(secret).default('pw'),
+        preprocess: z.preprocess((v) => v, secret).default('pw'),
+        lazy: z.lazy(() => secret).default('pw'),
+      };
+      for (const [name, v] of Object.entries(cases)) {
+        expect(describeLeaves(z.object({ v }))[0], name).toMatchObject({ sensitivity: 'secret', defaultValue: undefined });
+      }
+    });
+
+    it('a leaf wrapper read and a group-level dotted judgement each matter on their own', () => {
+      expect(describeLeaves(z.object({ v: z.string().meta({ secret: true }).readonly().default('pw') }))[0]).toMatchObject({ sensitivity: 'secret', defaultValue: undefined });
+      // the leaf says public, the dotted group path `api.key` still makes it secret (a leaf inherits from its group)
+      const l = describeLeaves(z.object({ api: z.object({ key: z.object({ value: z.string().meta({ sensitivity: 'public' }).default('v') }) }) }))[0];
+      expect(l).toMatchObject({ path: 'api.key.value', sensitivity: 'secret', defaultValue: undefined });
+    });
+
+    it('a group cut off by the budget keeps no default (it may hold a secret nested inside)', () => {
+      const mk = (): z.ZodObject<z.ZodRawShape> => z.object({ get l() { return mk().optional(); }, get r() { return mk().optional(); } } as never);
+      const deep = describeLeaves(mk()).filter((l) => l.defaultValue !== undefined);
+      expect(deep).toEqual([]);
+    });
   });
 });
