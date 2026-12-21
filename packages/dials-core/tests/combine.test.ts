@@ -162,3 +162,70 @@ describe('the view-overlay use case: a saved view is a sparse layer over the def
     expect(resolved.provenance.columns!.winningScope).toBe('default');
   });
 });
+
+describe('review round 1 (#52): choices, ordered lists, safety', () => {
+  it('resolveConflicts takes a side by letter or by its source name, and throws on anything else', () => {
+    const r = combine({ sort: 'size' }, { sort: 'date' }, { sources: ['mine', 'shared'] });
+    expect(resolveConflicts(r, { sort: 'mine' }).value).toEqual({ sort: 'size' });
+    expect(resolveConflicts(r, { sort: 'shared' }).value).toEqual({ sort: 'date' });
+    expect(() => resolveConflicts(r, { sort: 'A' as never })).toThrow(/unknown choice/);
+    expect(() => resolveConflicts(r, { sort: null as never })).toThrow(/unknown choice/);
+    expect(() => resolveConflicts(r, { sort: {} as never })).toThrow(/unknown choice/);
+  });
+
+  it('{ value: undefined } deletes the key; a record only answers its own keys (constructor, toString are not choices)', () => {
+    const r = combine({ x: 1, constructor: 'a' }, { x: 2, constructor: 'b' });
+    const del = resolveConflicts(r, { x: { value: undefined }, constructor: 'b' });
+    expect(Object.keys(del.value)).toEqual(['constructor']);
+    expect(del.conflicts).toEqual([]);
+    const open = resolveConflicts(combine({ toString: 1 }, { toString: 2 }), {});
+    expect(open.conflicts.map((c) => c.key)).toEqual(['toString']);
+    const open2 = resolveConflicts(combine({ constructor: 1 }, { constructor: 2 }), {});
+    expect(open2.conflicts).toHaveLength(1);
+  });
+
+  it('a record refuses two conflicts that share a dotted key', () => {
+    const r = combine({ 'a.b': 1, a: { b: 1 } }, { 'a.b': 2, a: { b: 2 } });
+    expect(r.conflicts).toHaveLength(2);
+    expect(() => resolveConflicts(r, { 'a.b': 'a' })).toThrow(/share the key/);
+    expect(resolveConflicts(r, (c) => (c.path.length === 1 ? 'a' : 'b')).conflicts).toEqual([]);
+  });
+
+  it("'ordered': items only the second list has go after their predecessor in it; duplicates do not conflict", () => {
+    const strategyFor = () => 'ordered' as const;
+    expect(combine({ c: ['name', 'size'] }, { c: ['name', 'date', 'size'] }, { strategyFor }).value).toEqual({ c: ['name', 'date', 'size'] });
+    expect(combine({ c: ['name', 'date', 'size'] }, { c: ['name', 'size'] }, { strategyFor }).value).toEqual({ c: ['name', 'date', 'size'] });
+    expect(combine({ c: ['a', 'a', 'b'] }, { c: ['a', 'b'] }, { strategyFor }).conflicts).toEqual([]);
+    expect(combine({ c: ['x'] }, { c: ['y', 'x'] }, { strategyFor }).value).toEqual({ c: ['y', 'x'] });
+  });
+
+  it("'set' and 'merge' on values of the wrong kind fall through to equal-or-conflict; they never merge a scalar", () => {
+    expect(combine({ k: 1 }, { k: 1 }, { strategyFor: () => 'set' }).conflicts).toEqual([]);
+    expect(combine({ k: 1 }, { k: 2 }, { strategyFor: () => 'set' }).conflicts).toHaveLength(1);
+    expect(combine({ k: [1] }, { k: 2 }, { strategyFor: () => 'merge' }).conflicts).toHaveLength(1);
+  });
+
+  it('a function strategy gets copies, must answer an object, and what it returns is copied', () => {
+    const a = { f: { n: 1 } };
+    const b = { f: { n: 2 } };
+    const r = combine(a, b, {
+      strategyFor: () => (x: unknown) => {
+        (x as { n: number }).n = 99; // a strategy that mutates its argument must not reach the caller's data
+        return { value: x };
+      },
+    });
+    expect(a.f.n).toBe(1);
+    (r.value.f as { n: number }).n = 5;
+    expect(b.f.n).toBe(2);
+    expect(() => combine({ f: 1 }, { f: 2 }, { strategyFor: () => (() => undefined) as never })).toThrow(/must answer/);
+    expect(() => combine({ f: 1 }, { f: 2 }, { strategyFor: () => () => ({ conflict: false }) as never })).toThrow(/must answer/);
+  });
+
+  it("a conflict's values do not share structure with the inputs; an empty set intersection is [] (a real value)", () => {
+    const a = { o: { n: [1] } };
+    const r = combine(a, { o: 5 });
+    (r.conflicts[0]!.a as { n: number[] }).n.push(2);
+    expect(a.o.n).toEqual([1]);
+    expect(combine({ t: ['a'] }, { t: ['b'] }, { mode: 'intersection', strategyFor: () => 'set' }).value).toEqual({ t: [] });
+  });
+});

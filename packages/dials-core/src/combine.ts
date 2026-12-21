@@ -18,13 +18,17 @@
  * - `'merge'`: two objects combine key by key (union: every key of either; intersection: only the keys of both);
  * - `'conflict'`: equal values agree; different ones are a conflict (a scalar, a whole list, a whole object);
  * - `'set'`: two arrays as sets (union: the items of either; intersection: the items of both), never a conflict;
- * - `'ordered'`: two arrays whose shared items must appear in the same order; they combine like a set,
- *   keeping the first array's order, and conflict when the shared items are ordered differently;
+ * - `'ordered'`: two arrays whose shared items must appear in the same order, else a conflict; a union puts
+ *   the items only the second has after their predecessor in the second (both adding in one gap: the first's come first);
  * - a function `(a, b) => { value } | { conflict: true }`: the algebra of the value's own type
  *   (a filter expression: AND for an intersection, OR for a union, goes here).
  *
  * A key present on one side only is in a union and not in an intersection; it is never a conflict.
- * Items of a set are compared structurally (key order does not matter).
+ * Items of a set are compared structurally (key order does not matter). A set that intersects to nothing is `[]`
+ * (a real value: "none"), unlike an object with nothing in common, which is left out.
+ *
+ * Pass plain layers with secrets already redacted to `SecretRef` (a stored layer is): conflicts carry the
+ * values as they are, to be shown.
  */
 
 import { deepClone, deepEqual, isPlainObject } from './util.js';
@@ -93,7 +97,29 @@ const intersectionOf = (a: readonly unknown[], b: readonly unknown[]): unknown[]
 
 /** The shared items of two lists, in each list's own order. */
 function sharedOrders(a: readonly unknown[], b: readonly unknown[]): [unknown[], unknown[]] {
-  return [a.filter((x) => has(b, x)), b.filter((x) => has(a, x))];
+  return [unionOf(a.filter((x) => has(b, x)), []), unionOf(b.filter((x) => has(a, x)), [])];
+}
+
+/**
+ * Two lists whose shared items are in the same order, merged: the items only `b` has go right after
+ * the item before them in `b` (or first). Where both sides add items in the same gap, a's come first.
+ */
+function mergeOrdered(a: readonly unknown[], b: readonly unknown[]): unknown[] {
+  const out = unionOf(a, []);
+  let anchor = -1; // index in `out` of b's previous item
+  for (const item of unionOf(b, [])) {
+    const at = out.findIndex((x) => sameItem(x, item));
+    if (at >= 0) {
+      anchor = at;
+      continue;
+    }
+    // skip past items only `a` has that already sit directly after the anchor? no: a's go first, so insert after them
+    let insertAt = anchor + 1;
+    while (insertAt < out.length && !has(b, out[insertAt])) insertAt++;
+    out.splice(insertAt, 0, deepClone(item));
+    anchor = insertAt;
+  }
+  return out;
 }
 
 export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKey, SettingValue>, options: CombineOptions = {}): CombineResult {
@@ -110,11 +136,13 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   const both = (path: string[], va: SettingValue, vb: SettingValue): unknown => {
     const strategy = options.strategyFor?.(path) ?? (isPlainObject(va) && isPlainObject(vb) ? 'merge' : 'conflict');
     if (typeof strategy === 'function') {
-      const answer = strategy(va, vb, mode);
-      if ('conflict' in answer) {
+      const answer = strategy(deepClone(va), deepClone(vb), mode);
+      if (typeof answer !== 'object' || answer === null) throw new TypeError(`combine: the strategy at '${pathKey(path)}' must answer { value } or { conflict: true }`);
+      if ('conflict' in answer && answer.conflict === true) {
         conflict(path, va, vb);
         return ABSENT;
       }
+      if (!('value' in answer)) throw new TypeError(`combine: the strategy at '${pathKey(path)}' must answer { value } or { conflict: true }`);
       return deepClone(answer.value);
     }
     switch (strategy) {
@@ -136,7 +164,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
             conflict(path, va, vb, 'order');
             return ABSENT;
           }
-          return mode === 'union' ? unionOf(va, vb) : intersectionOf(va, vb);
+          return mode === 'union' ? mergeOrdered(va, vb) : intersectionOf(va, vb);
         }
         break;
       }
@@ -168,8 +196,15 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   return { value: mapping([], a, b), conflicts };
 }
 
-/** What to do with one conflict: take a side, or give the value. `undefined` leaves it unresolved. */
-export type ConflictChoice = 'a' | 'b' | { value: SettingValue } | undefined;
+function pick(c: CombineConflict, choice: Exclude<ConflictChoice, undefined> | string): SettingValue {
+  if (choice === 'a' || choice === c.sources[0]) return c.a;
+  if (choice === 'b' || choice === c.sources[1]) return c.b;
+  if (typeof choice === 'object' && choice !== null && own(choice as unknown as Record<string, unknown>, 'value')) return choice.value;
+  throw new TypeError(`resolveConflicts: unknown choice for '${c.key}': expected 'a', 'b', a source name (${c.sources.join(', ')}) or { value }`);
+}
+
+/** What to do with one conflict: take a side (`'a'`, `'b'`, or the side's name from `sources`), or give the value. `undefined` leaves it unresolved. */
+export type ConflictChoice = 'a' | 'b' | (string & {}) | { value: SettingValue } | undefined;
 
 /**
  * Settle conflicts: `decide` is asked for each and answers `'a'`, `'b'`, a value, or `undefined`
@@ -181,6 +216,13 @@ export function resolveConflicts(
   decide: ((conflict: CombineConflict) => ConflictChoice) | Readonly<Record<string, ConflictChoice>>,
 ): CombineResult {
   const ask = typeof decide === 'function' ? decide : (c: CombineConflict): ConflictChoice => (own(decide as Record<string, unknown>, c.key) ? (decide as Record<string, ConflictChoice>)[c.key] : undefined);
+  if (typeof decide !== 'function') {
+    const seen = new Set<string>();
+    for (const c of result.conflicts) {
+      if (seen.has(c.key)) throw new TypeError(`resolveConflicts: two conflicts share the key '${c.key}' (a key with a dot); pass a function and use conflict.path`);
+      seen.add(c.key);
+    }
+  }
   const value = deepClone(result.value);
   const open: CombineConflict[] = [];
   for (const c of result.conflicts) {
@@ -189,7 +231,7 @@ export function resolveConflicts(
       open.push(c);
       continue;
     }
-    const chosen = choice === 'a' ? c.a : choice === 'b' ? c.b : choice.value;
+    const chosen = pick(c, choice);
     let at: Record<string, unknown> = value;
     for (const key of c.path.slice(0, -1)) {
       if (!own(at, key) || !isPlainObject(at[key])) setOwn(at, key, {});

@@ -36,10 +36,14 @@ settled.conflicts; // [] once everything is settled; a result with conflicts lef
 | `'merge'` | two objects | key by key | key by key, only the keys of both |
 | `'conflict'` | anything | equal agrees, else a conflict | the same |
 | `'set'` | two arrays | the items of either | the items of both |
-| `'ordered'` | two arrays | like a set, in the first's order; a conflict (`reason: 'order'`) when the shared items are ordered differently | the same, only the shared items |
+| `'ordered'` | two arrays | the items only the second has go after their predecessor in the second (both adding in one gap: the first's come first); a conflict (`reason: 'order'`) when the shared items are ordered differently | the same, only the shared items |
 | `(a, b, mode) => { value } \| { conflict: true }` | the value's own algebra | e.g. a filter: OR | e.g. a filter: AND |
 
-`combineStrategyFrom(dials.mergeStrategyFor)` derives the strategy of each top-level setting from the cascade's own: `deep-merge` merges, `append` combines as a set (two peers that append are the union of what they append), `replace` conflicts when the two differ.
+`combineStrategyFrom(dials.mergeStrategyFor)` derives the strategy of each top-level setting from the cascade's own: `deep-merge` merges, `append` combines as a set (two peers that append are the union of what they append; unlike the cascade, which concatenates, it drops duplicates), `replace` conflicts when the two differ. `mergeStrategyFor` answers `replace` for every key without a declared strategy, objects included, so with this helper a nested object without one conflicts as a whole instead of merging.
+
+An intersection of two sets with nothing in common is `[]`, a real value ("none"), where two objects with nothing in common are left out. `resolveConflicts` takes `'a'`, `'b'`, a source name, or `{ value }` and throws on anything else; a record of choices is keyed by the dotted key and refuses a result where two conflicts share one (use a function and `conflict.path`).
+
+**Secrets:** conflicts carry the values as they are, to be shown. Pass layers with secrets already redacted to `SecretRef` (a stored layer is). The conflict-UI slice should take an `isSecret` option that masks `a` and `b`.
 
 ## Views as overlays
 
