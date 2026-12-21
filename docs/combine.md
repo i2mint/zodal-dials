@@ -36,7 +36,7 @@ settled.conflicts; // [] once everything is settled; a result with conflicts lef
 | `'merge'` | two objects | key by key | key by key, only the keys of both |
 | `'conflict'` | anything | equal agrees, else a conflict | the same |
 | `'set'` | two arrays | the items of either | the items of both |
-| `'ordered'` | two arrays | the items only the second has go after their predecessor in the second (both adding in one gap: the first's come first); a conflict (`reason: 'order'`) when the shared items are ordered differently | the same, only the shared items |
+| `'ordered'` | two arrays (duplicates dropped, as in `set`) | the items only the second has go after their predecessor in the second (both adding in one gap: the first's come first); a conflict (`reason: 'order'`) when the shared items are ordered differently | the same, only the shared items |
 | `(a, b, mode) => { value } \| { conflict: true }` | the value's own algebra | e.g. a filter: OR | e.g. a filter: AND |
 
 `combineStrategyFrom(dials.mergeStrategyFor)` derives the strategy of each top-level setting from the cascade's own: `deep-merge` merges, `append` combines as a set (two peers that append are the union of what they append; unlike the cascade, which concatenates, it drops duplicates), `replace` conflicts when the two differ. `mergeStrategyFor` answers `replace` for every key without a declared strategy, objects included, so with this helper a nested object without one conflicts as a whole instead of merging.

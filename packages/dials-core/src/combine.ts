@@ -113,7 +113,7 @@ function mergeOrdered(a: readonly unknown[], b: readonly unknown[]): unknown[] {
       anchor = at;
       continue;
     }
-    // skip past items only `a` has that already sit directly after the anchor? no: a's go first, so insert after them
+    // items only `a` has that sit right after the anchor come first: insert after them
     let insertAt = anchor + 1;
     while (insertAt < out.length && !has(b, out[insertAt])) insertAt++;
     out.splice(insertAt, 0, deepClone(item));
@@ -124,7 +124,8 @@ function mergeOrdered(a: readonly unknown[], b: readonly unknown[]): unknown[] {
 
 export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKey, SettingValue>, options: CombineOptions = {}): CombineResult {
   const mode = options.mode ?? 'union';
-  const sources = options.sources ?? (['a', 'b'] as const);
+  const sources: readonly [string, string] = options.sources ? [options.sources[0], options.sources[1]] : ['a', 'b'];
+  if (sources[0] === sources[1] || sources[0] === 'b' || sources[1] === 'a') throw new TypeError(`combine: the two sources must be different names, and not 'b' for the first or 'a' for the second (got '${sources[0]}', '${sources[1]}')`);
   const conflicts: CombineConflict[] = [];
 
   const conflict = (path: string[], va: SettingValue, vb: SettingValue, reason: CombineConflict['reason'] = 'different'): void => {
@@ -142,8 +143,8 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
         conflict(path, va, vb);
         return ABSENT;
       }
-      if (!('value' in answer)) throw new TypeError(`combine: the strategy at '${pathKey(path)}' must answer { value } or { conflict: true }`);
-      return deepClone(answer.value);
+      if (!own(answer as Record<string, unknown>, 'value')) throw new TypeError(`combine: the strategy at '${pathKey(path)}' must answer { value } or { conflict: true }`);
+      return deepClone((answer as { value: SettingValue }).value);
     }
     switch (strategy) {
       case 'merge': {

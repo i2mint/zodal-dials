@@ -199,6 +199,22 @@ describe('review round 1 (#52): choices, ordered lists, safety', () => {
     expect(combine({ c: ['x'] }, { c: ['y', 'x'] }, { strategyFor }).value).toEqual({ c: ['y', 'x'] });
   });
 
+  it("'ordered' keeps a run of new items in their order, and puts the first list's items first in a shared gap; an agreed list keeps no duplicates", () => {
+    const strategyFor = () => 'ordered' as const;
+    expect(combine({ c: ['x'] }, { c: ['x', 'n', 'm'] }, { strategyFor }).value).toEqual({ c: ['x', 'n', 'm'] });
+    expect(combine({ c: ['x', 'p'] }, { c: ['x', 'n'] }, { strategyFor }).value).toEqual({ c: ['x', 'p', 'n'] });
+    expect(combine({ c: ['a', 'a'] }, { c: ['a', 'a'] }, { strategyFor }).value).toEqual({ c: ['a'] });
+  });
+
+  it('the two sources must be told apart from each other and from the letters', () => {
+    expect(() => combine({}, {}, { sources: ['x', 'x'] })).toThrow(/different names/);
+    expect(() => combine({}, {}, { sources: ['b', 'a'] })).toThrow(/different names/);
+    const names = ['mine', 'theirs'] as [string, string];
+    const r = combine({ k: 1 }, { k: 2 }, { sources: names });
+    names[0] = 'changed';
+    expect(r.conflicts[0]!.sources).toEqual(['mine', 'theirs']);
+  });
+
   it("'set' and 'merge' on values of the wrong kind fall through to equal-or-conflict; they never merge a scalar", () => {
     expect(combine({ k: 1 }, { k: 1 }, { strategyFor: () => 'set' }).conflicts).toEqual([]);
     expect(combine({ k: 1 }, { k: 2 }, { strategyFor: () => 'set' }).conflicts).toHaveLength(1);
@@ -208,15 +224,16 @@ describe('review round 1 (#52): choices, ordered lists, safety', () => {
   it('a function strategy gets copies, must answer an object, and what it returns is copied', () => {
     const a = { f: { n: 1 } };
     const b = { f: { n: 2 } };
+    const held = { n: 7 };
     const r = combine(a, b, {
       strategyFor: () => (x: unknown) => {
         (x as { n: number }).n = 99; // a strategy that mutates its argument must not reach the caller's data
-        return { value: x };
+        return { value: held };
       },
     });
     expect(a.f.n).toBe(1);
     (r.value.f as { n: number }).n = 5;
-    expect(b.f.n).toBe(2);
+    expect(held.n).toBe(7); // what the strategy answered is copied
     expect(() => combine({ f: 1 }, { f: 2 }, { strategyFor: () => (() => undefined) as never })).toThrow(/must answer/);
     expect(() => combine({ f: 1 }, { f: 2 }, { strategyFor: () => () => ({ conflict: false }) as never })).toThrow(/must answer/);
   });
