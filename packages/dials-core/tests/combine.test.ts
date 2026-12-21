@@ -1,0 +1,164 @@
+/** combine / resolveConflicts: two peer mappings without a precedence, conflicts as part of the result. */
+import { describe, it, expect } from 'vitest';
+import { z } from 'zod';
+import { combine, combineStrategyFrom, defineDials, pathKey, resolve, resolveConflicts } from '../src/index.js';
+import { combine as lightCombine } from '../src/cascade-entry.js';
+
+describe('combine: union', () => {
+  it('keeps what either side has, and what both agree on', () => {
+    const r = combine({ theme: 'dark', size: 12 }, { theme: 'dark', wrap: true });
+    expect(r.value).toEqual({ theme: 'dark', size: 12, wrap: true });
+    expect(r.conflicts).toEqual([]);
+  });
+
+  it('a key set to different values is a conflict, and neither side wins it', () => {
+    const r = combine({ theme: 'dark', size: 12 }, { theme: 'light', size: 12 }, { sources: ['mine', 'theirs'] });
+    expect(r.value).toEqual({ size: 12 }); // the conflicted key is not decided
+    expect(r.conflicts).toEqual([{ path: ['theme'], key: 'theme', a: 'dark', b: 'light', sources: ['mine', 'theirs'], reason: 'different' }]);
+    // order of the arguments changes which side is `a`, never what is kept
+    expect(combine({ theme: 'light' }, { theme: 'dark' }).conflicts[0]).toMatchObject({ a: 'light', b: 'dark' });
+  });
+
+  it('nested objects combine key by key, and a conflict carries its whole path', () => {
+    const r = combine({ editor: { font: { size: 12, family: 'mono' }, wrap: true } }, { editor: { font: { size: 14, family: 'mono' }, tabs: 2 } });
+    expect(r.value).toEqual({ editor: { font: { family: 'mono' }, wrap: true, tabs: 2 } });
+    expect(r.conflicts.map((c) => [c.path, c.key, c.a, c.b])).toEqual([[['editor', 'font', 'size'], 'editor.font.size', 12, 14]]);
+  });
+
+  it('an object against a scalar, and null against a value, are conflicts; equal falsy values agree', () => {
+    expect(combine({ x: { a: 1 } }, { x: 5 }).conflicts).toHaveLength(1);
+    expect(combine({ x: null }, { x: 0 }).conflicts).toHaveLength(1);
+    expect(combine({ x: 0, y: false, z: '' }, { x: 0, y: false, z: '' })).toEqual({ value: { x: 0, y: false, z: '' }, conflicts: [] });
+  });
+
+  it('a key with the value undefined on one side is a value, not an absence (own keys decide)', () => {
+    expect(combine({ a: undefined }, { a: 1 }).conflicts).toHaveLength(1);
+  });
+});
+
+describe('combine: intersection', () => {
+  it('keeps only what both sides hold equal, and a clash is still a conflict', () => {
+    const r = combine({ theme: 'dark', size: 12, only: 1 }, { theme: 'light', size: 12, other: 2 }, { mode: 'intersection' });
+    expect(r.value).toEqual({ size: 12 });
+    expect(r.conflicts.map((c) => c.key)).toEqual(['theme']);
+  });
+
+  it('two objects that share nothing keep nothing, not an empty object', () => {
+    expect(combine({ g: { a: 1 } }, { g: { b: 2 } }, { mode: 'intersection' }).value).toEqual({});
+    expect(combine({ g: {} }, { g: {} }, { mode: 'intersection' }).value).toEqual({ g: {} });
+  });
+});
+
+describe('combine: per-key strategies', () => {
+  it("'set': two lists are sets, never a conflict (union: either; intersection: both)", () => {
+    const strategyFor = (p: readonly string[]) => (p[0] === 'tags' ? ('set' as const) : undefined);
+    expect(combine({ tags: ['a', 'b'] }, { tags: ['b', 'c'] }, { strategyFor }).value).toEqual({ tags: ['a', 'b', 'c'] });
+    expect(combine({ tags: ['a', 'b'] }, { tags: ['b', 'c'] }, { strategyFor, mode: 'intersection' }).value).toEqual({ tags: ['b'] });
+    expect(combine({ tags: [{ k: 1, j: 2 }] }, { tags: [{ j: 2, k: 1 }] }, { strategyFor }).value).toEqual({ tags: [{ k: 1, j: 2 }] }); // structural
+  });
+
+  it("'ordered': shared items must be in the same order, else it is a conflict about the order", () => {
+    const strategyFor = () => 'ordered' as const;
+    const ok = combine({ cols: ['a', 'b', 'c'] }, { cols: ['a', 'c', 'd'] }, { strategyFor });
+    expect(ok.value).toEqual({ cols: ['a', 'b', 'c', 'd'] });
+    const clash = combine({ cols: ['a', 'b'] }, { cols: ['b', 'a'] }, { strategyFor });
+    expect(clash.value).toEqual({});
+    expect(clash.conflicts).toMatchObject([{ key: 'cols', reason: 'order' }]);
+  });
+
+  it("'conflict' makes a whole object clash instead of merging it; a function is the value's own algebra", () => {
+    expect(combine({ o: { a: 1 } }, { o: { a: 1, b: 2 } }, { strategyFor: () => 'conflict' }).conflicts).toHaveLength(1);
+    // a filter: OR for a union, AND for an intersection
+    const filters = (p: readonly string[]) =>
+      p[0] === 'filter'
+        ? (a: unknown, b: unknown, mode: 'union' | 'intersection') => ({ value: { [mode === 'union' ? 'or' : 'and']: [a, b] } })
+        : undefined;
+    expect(combine({ filter: { x: 1 } }, { filter: { y: 2 } }, { strategyFor: filters }).value).toEqual({ filter: { or: [{ x: 1 }, { y: 2 }] } });
+    expect(combine({ filter: { x: 1 } }, { filter: { y: 2 } }, { strategyFor: filters, mode: 'intersection' }).value).toEqual({ filter: { and: [{ x: 1 }, { y: 2 }] } });
+    expect(combine({ f: 1 }, { f: 2 }, { strategyFor: () => () => ({ conflict: true as const }) }).conflicts).toHaveLength(1);
+  });
+
+  it("from a dials definition: deep-merge merges, append is a set, replace clashes", () => {
+    const dials = defineDials(
+      z.object({
+        ui: z.object({ a: z.number().optional(), b: z.number().optional() }).meta({ mergeStrategy: 'deep-merge' }),
+        tags: z.array(z.string()).default([]).meta({ mergeStrategy: 'append' }),
+        theme: z.string().default('light'),
+      }),
+    );
+    const r = combine({ ui: { a: 1 }, tags: ['x'], theme: 'dark' }, { ui: { b: 2 }, tags: ['y', 'x'], theme: 'light' }, { strategyFor: combineStrategyFrom(dials.mergeStrategyFor) });
+    expect(r.value).toEqual({ ui: { a: 1, b: 2 }, tags: ['x', 'y'] });
+    expect(r.conflicts.map((c) => c.key)).toEqual(['theme']);
+  });
+});
+
+describe('combine: safety', () => {
+  it('never changes its inputs, and returns copies', () => {
+    const a = { o: { list: [1] }, k: 1 };
+    const b = { o: { list: [2] }, m: { n: 1 } };
+    const snapshot = JSON.stringify([a, b]);
+    const r = combine(a, b, { strategyFor: (p) => (p.join('.') === 'o.list' ? 'set' : undefined) });
+    expect(JSON.stringify([a, b])).toBe(snapshot);
+    (r.value.m as { n: number }).n = 99;
+    expect(b.m.n).toBe(1);
+  });
+
+  it('a literal __proto__ key is a plain key, and pollutes nothing', () => {
+    const a = JSON.parse('{"__proto__": {"polluted": 1}, "x": 1}');
+    const b = JSON.parse('{"__proto__": {"polluted": 2}, "y": 2}');
+    const r = combine(a, b);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(r.conflicts.map((c) => c.path)).toEqual([['__proto__', 'polluted']]);
+    expect(Object.keys(r.value).sort()).toEqual(['__proto__', 'x', 'y']);
+    expect(Object.getPrototypeOf(r.value)).toBe(Object.prototype);
+  });
+
+  it('is also in the zod-free cascade entry', () => {
+    expect(lightCombine({ a: 1 }, { a: 1 }).conflicts).toEqual([]);
+    expect(pathKey(['a', 'b'])).toBe('a.b');
+  });
+});
+
+describe('resolveConflicts', () => {
+  const result = () => combine({ theme: 'dark', editor: { size: 12 } }, { theme: 'light', editor: { size: 14 }, wrap: true });
+
+  it('settles each conflict by a side or a value, and says what is left open', () => {
+    const r = resolveConflicts(result(), (c) => (c.key === 'theme' ? 'b' : undefined));
+    expect(r.value).toEqual({ theme: 'light', editor: {}, wrap: true });
+    expect(r.conflicts.map((c) => c.key)).toEqual(['editor.size']);
+    const done = resolveConflicts(result(), { theme: 'a', 'editor.size': { value: 13 } });
+    expect(done).toEqual({ value: { theme: 'dark', editor: { size: 13 }, wrap: true }, conflicts: [] });
+  });
+
+  it('a side that has no value there leaves the key out; the result is not changed in place', () => {
+    const r = combine({ x: 1 }, {});
+    expect(r.conflicts).toEqual([]);
+    const c = combine({ x: { y: 1 } }, { x: 5 });
+    const before = JSON.stringify(c);
+    resolveConflicts(c, () => 'b');
+    expect(JSON.stringify(c)).toBe(before);
+  });
+});
+
+describe('the view-overlay use case: a saved view is a sparse layer over the default view', () => {
+  it("two peer views combine (conflicts shown), and the settled result is one more layer over the default, resolved with provenance", () => {
+    const defaults = { sort: 'name', columns: ['name', 'size'], density: 'comfortable' };
+    const mine = { sort: 'size', density: 'compact' }; // a sparse view: only what it changes
+    const shared = { sort: 'date', density: 'compact' };
+    const both = combine(mine, shared, { sources: ['mine', 'shared'] });
+    expect(both.conflicts.map((c) => [c.key, c.a, c.b])).toEqual([['sort', 'size', 'date']]);
+    expect(both.value).toEqual({ density: 'compact' }); // what the two peers agree on, not what either overrides
+    const settled = resolveConflicts(both, { sort: 'a' });
+    expect(settled.conflicts).toEqual([]);
+    const resolved = resolve(
+      [
+        { scope: 'default', layer: defaults },
+        { scope: 'view', layer: settled.value },
+      ],
+      {},
+    );
+    expect(resolved.effective).toEqual({ sort: 'size', columns: ['name', 'size'], density: 'compact' });
+    expect(resolved.provenance.density!.winningScope).toBe('view');
+    expect(resolved.provenance.columns!.winningScope).toBe('default');
+  });
+});
