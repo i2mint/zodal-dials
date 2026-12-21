@@ -211,5 +211,34 @@ describe('describeLeaves', () => {
       expect(l).toMatchObject({ readOnly: true, advanced: true });
       expect(l.facets).toContain('plugins');
     });
+
+    it('a secret name split across a group boundary (api > key, private > key) is judged as the dotted key', () => {
+      const leaf = (schema: z.ZodType, prefix?: string) => describeLeaves(schema, { prefix });
+      const a = leaf(z.object({ key: z.string().default('sk-1') }), 'api')[0];
+      expect(a).toMatchObject({ path: 'api.key', sensitivity: 'secret', defaultValue: undefined });
+      const b = leaf(z.object({ api: z.object({ key: z.string().default('sk-2') }) }), 'openai')[0];
+      expect(b).toMatchObject({ path: 'openai.api.key', sensitivity: 'secret', defaultValue: undefined });
+      const c = leaf(z.object({ private: z.object({ key: z.string().default('PEM') }) }))[0];
+      expect(c).toMatchObject({ path: 'private.key', sensitivity: 'secret', defaultValue: undefined });
+      // an unrelated pair stays public
+      expect(leaf(z.object({ editor: z.object({ size: z.number().default(3) }) }))[0].sensitivity).toBe('public');
+    });
+
+    it('a secret meta survives .readonly(), .catch(), .prefault(), .pipe() and sitting in the middle of the chain', () => {
+      const inner = z.object({ value: z.string().default('hunter2') });
+      const wrapped: Record<string, z.ZodType> = {
+        readonly: inner.meta({ secret: true }).readonly(),
+        catch: inner.meta({ secret: true }).catch({ value: 'c' }),
+        prefault: inner.meta({ secret: true }).prefault({}),
+        pipe: inner.meta({ secret: true }).pipe(z.object({ value: z.string() })),
+        middle: inner.optional().meta({ secret: true }).default({ value: 'x' }),
+      };
+      for (const [name, schema] of Object.entries(wrapped)) {
+        const l = describeLeaves(z.object({ g: schema }))[0];
+        expect(l, name).toMatchObject({ sensitivity: 'secret', defaultValue: undefined });
+        const top = describeLeaves(schema)[0];
+        expect(top, `${name} (the setting itself)`).toMatchObject({ sensitivity: 'secret', defaultValue: undefined });
+      }
+    });
   });
 });

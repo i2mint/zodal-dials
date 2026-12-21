@@ -43,19 +43,26 @@ const toSegments = (path: LeafPath | undefined): string[] =>
  * `.catch()`, `.readonly()`, `.pipe()`), or `null` when the schema is not an object.
  */
 export function unwrapObjectSchema(schema: z.ZodType): z.ZodObject<z.ZodRawShape> | null {
+  const chain = wrapperChain(schema);
+  const last = chain[chain.length - 1]!;
+  if (last instanceof z.ZodObject) return last as z.ZodObject<z.ZodRawShape>;
+  // Not a wrapper this module knows: let zodal's unwrap try (a union with one real member, say).
+  const fallback = unwrapZodSchema(last);
+  return fallback !== last && fallback instanceof z.ZodObject ? (fallback as z.ZodObject<z.ZodRawShape>) : null;
+}
+
+/** The schema and each wrapper layer under it, outermost first, down to the first object or non-wrapper. */
+function wrapperChain(schema: z.ZodType): z.ZodType[] {
+  const chain: z.ZodType[] = [schema];
   let current: z.ZodType = schema;
-  for (let depth = 0; depth < MAX_UNWRAP_DEPTH; depth++) {
-    if (current instanceof z.ZodObject) return current as z.ZodObject<z.ZodRawShape>;
+  for (let depth = 0; depth < MAX_UNWRAP_DEPTH && !(current instanceof z.ZodObject); depth++) {
     const def = (current as unknown as { _zod?: { def?: { type?: string; innerType?: z.ZodType; in?: z.ZodType; out?: z.ZodType } } })._zod?.def;
     const next = def?.type === 'pipe' ? (def.in ?? def.out) : WRAPPERS.has(def?.type ?? '') ? def?.innerType : undefined;
-    if (!next) {
-      // Not a wrapper this module knows: let zodal's unwrap try (a union with one real member, say).
-      const fallback = unwrapZodSchema(current);
-      return fallback !== current && fallback instanceof z.ZodObject ? (fallback as z.ZodObject<z.ZodRawShape>) : null;
-    }
+    if (!next) break;
+    chain.push(next);
     current = next;
   }
-  return null;
+  return chain;
 }
 
 /** Zod wrapper types whose `innerType` is the value a form edits. */
@@ -86,14 +93,19 @@ interface Inherited {
 const RANK: Record<Sensitivity, number> = { public: 0, sensitive: 1, secret: 2 };
 const stricter = (a: Sensitivity, b: Sensitivity): Sensitivity => (RANK[a] >= RANK[b] ? a : b);
 
-/** A group's or setting's own sensitivity: its `.meta()` override, else its name. Not by what it holds
- *  (a `host` next to an `apiKey` stays public: the leaf is classified on its own). */
+/** A node's own sensitivity: the strictest `.meta()` override on any wrapper layer (`.readonly()`, `.catch()`,
+ *  `.pipe()` ... hide an inner meta from `readMeta`), else its name (`key` is the whole dotted path, so
+ *  `api` > `key` is `api.key`, as the host judges a flat key). Not by what it holds: a `host` next to an
+ *  `apiKey` stays public, the leaf is classified on its own. */
 function ownSensitivity(key: string, schema: z.ZodType): Sensitivity {
-  const meta = readMeta(schema);
-  if (meta.secret === true || meta.sensitivity === 'secret') return 'secret';
-  if (meta.sensitivity === 'sensitive') return 'sensitive';
-  if (meta.sensitivity === 'public') return 'public';
-  return classifySensitivity(key);
+  let explicit: Sensitivity | undefined;
+  for (const layer of [...wrapperChain(schema), schema]) {
+    const meta = readMeta(layer);
+    const here: Sensitivity | undefined =
+      meta.secret === true || meta.sensitivity === 'secret' ? 'secret' : meta.sensitivity === 'sensitive' ? 'sensitive' : meta.sensitivity === 'public' ? 'public' : undefined;
+    if (here !== undefined) explicit = explicit === undefined ? here : stricter(explicit, here);
+  }
+  return explicit ?? classifySensitivity(key);
 }
 
 const metaFacets = (meta: Record<string, unknown>): string[] => (Array.isArray(meta.facets) ? meta.facets.map((f) => String(f)) : []);
@@ -158,7 +170,7 @@ function walk(
     const nested = unwrapObjectSchema(own);
     const declaredHere = Object.hasOwn(Object(declared), field.key) ? valueAtPath(declared, [field.key]) : undefined;
     const group: Inherited = {
-      sensitivity: stricter(inherited.sensitivity, ownSensitivity(field.key, own)),
+      sensitivity: stricter(inherited.sensitivity, ownSensitivity(segments.join('.'), own)),
       readOnly: inherited.readOnly || field.readOnly,
       advanced: inherited.advanced || field.advanced,
       optional: inherited.optional || own.safeParse(undefined).success,
@@ -171,7 +183,7 @@ function walk(
       continue;
     }
     // a leaf: it takes the stricter sensitivity, and the groups' read-only, advanced, facets and optionality
-    const sensitivity = stricter(field.sensitivity, inherited.sensitivity);
+    const sensitivity = stricter(stricter(field.sensitivity, inherited.sensitivity), ownSensitivity(segments.join('.'), own));
     const accepted = declaredHere !== undefined && own.safeParse(declaredHere).success;
     let leaf: SettingFieldConfig = {
       ...field,
