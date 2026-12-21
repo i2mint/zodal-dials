@@ -176,5 +176,40 @@ describe('describeLeaves', () => {
     it('a facets map with a key like toString does not break the lookup', () => {
       expect(() => describeLeaves(z.object({ toString: z.string().optional() }), { facets: {} })).not.toThrow();
     });
+
+    it('the whole dotted prefix is judged as the host judges its key (secrets.gadget, api.key)', () => {
+      const inner = z.object({ host: z.string().default('h'), port: z.number().default(3) });
+      for (const prefix of ['secrets.gadget', ['secrets', 'gadget'], 'api.key', ['api', 'key']]) {
+        for (const l of describeLeaves(inner, { prefix })) {
+          expect(l.sensitivity).toBe('secret');
+          expect(l.defaultValue).toBeUndefined();
+        }
+      }
+      expect(describeLeaves(inner, { prefix: 'gadget.host' })[0].sensitivity).toBe('public');
+    });
+
+    it('a secret leaf under a plain group under a secret setting is secret too', () => {
+      const l = describeLeaves(z.object({ g: z.object({ v: z.string().default('x') }) }).meta({ secret: true }))[0];
+      expect(l).toMatchObject({ sensitivity: 'secret', widget: 'secret', defaultValue: undefined });
+    });
+
+    it('two objects that refer to each other stop at the repeat; one object reused in two places is walked in both', () => {
+      const A: z.ZodObject<z.ZodRawShape> = z.object({ n: z.number().default(1), get b() { return B.optional(); } } as never);
+      const B: z.ZodObject<z.ZodRawShape> = z.object({ m: z.number().default(2), get a() { return A.optional(); } } as never);
+      expect(describeLeaves(A).map((l) => l.path)).toEqual(['n', 'b.m', 'b.a']);
+      const shared = z.object({ v: z.number().default(1) });
+      expect(describeLeaves(z.object({ left: shared, right: shared })).map((l) => l.path)).toEqual(['left.v', 'right.v']);
+    });
+
+    it('a schema rebuilt on every access cannot grow without bound', () => {
+      const mk = (): z.ZodObject<z.ZodRawShape> => z.object({ get l() { return mk().optional(); }, get r() { return mk().optional(); } } as never);
+      expect(describeLeaves(mk()).length).toBeLessThan(1000);
+    });
+
+    it('facets keyed by the prefix itself apply to every leaf, and editable:false or advanced meta on a group comes down', () => {
+      const l = describeLeaves(z.object({ g: z.object({ n: z.number().optional() }).meta({ editable: false, advanced: true }) }), { prefix: 'gadget', facets: { gadget: ['plugins'] } })[0];
+      expect(l).toMatchObject({ readOnly: true, advanced: true });
+      expect(l.facets).toContain('plugins');
+    });
   });
 });

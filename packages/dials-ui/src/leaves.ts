@@ -108,7 +108,10 @@ const unique = (values: string[]): string[] => [...new Set(values)];
  * default is the one the setting declares for it (`.default({ pads: { size: 3 } })` on the object)
  * when the leaf accepts it, else the leaf's own.
  *
- * Paths are dotted: a key that contains a dot is ambiguous in `path`, so use `segments`.
+ * Paths are dotted: a key that contains a dot is ambiguous in `path`, so use `segments`. A secret
+ * is judged by what the host would judge: the whole dotted `prefix` as a key, and each group's name
+ * and `.meta()` (inside a setting, `dials-core` lets a secret-looking name beat a `public` meta; here
+ * the meta wins, as it does for a top-level setting).
  */
 export function describeLeaves(schema: z.ZodType, options: DescribeLeavesOptions = {}): LeafFieldConfig[] {
   const root = unwrapObjectSchema(schema);
@@ -118,13 +121,14 @@ export function describeLeaves(schema: z.ZodType, options: DescribeLeavesOptions
   if (meta.hidden === true) return [];
   const declared = schema.safeParse(undefined);
   const inherited: Inherited = {
-    sensitivity: ownSensitivity(base[base.length - 1] ?? '', schema),
+    // the whole dotted key, as the host classifies it (`secrets.gadget`, `api.key`)
+    sensitivity: ownSensitivity(base.join('.'), schema),
     readOnly: meta.readOnly === true || meta.editable === false,
     advanced: meta.advanced === true || metaFacets(meta).includes('advanced'),
     optional: declared.success,
-    facets: metaFacets(meta),
+    facets: unique([...metaFacets(meta), ...(options.facets && Object.hasOwn(options.facets, base.join('.')) ? options.facets[base.join('.')]! : [])]),
   };
-  return walk(root, base, declared.success ? declared.data : undefined, options.facets, inherited, new Set());
+  return walk(root, base, declared.success ? declared.data : undefined, options.facets, inherited, new Set(), { depth: base.length, groups: 0 });
 }
 
 function walk(
@@ -134,6 +138,7 @@ function walk(
   facets: Record<string, string[]> | undefined,
   inherited: Inherited,
   path: Set<z.ZodObject<z.ZodRawShape>>,
+  budget: { depth: number; groups: number },
 ): LeafFieldConfig[] {
   const dials = defineDials(object);
   const shape = (object as unknown as { _zod: { def: { shape: Record<string, z.ZodType> } } })._zod.def.shape;
@@ -159,9 +164,10 @@ function walk(
       optional: inherited.optional || own.safeParse(undefined).success,
       facets: unique([...inherited.facets, ...field.facets]),
     };
-    if (nested && !here.has(nested) && segments.length < MAX_DEPTH) {
+    if (nested && !here.has(nested) && segments.length - budget.depth < MAX_DEPTH && budget.groups < MAX_GROUPS) {
+      budget.groups++;
       const own0 = own.safeParse(undefined);
-      leaves.push(...walk(nested, segments, declaredHere ?? (own0.success ? own0.data : undefined), facets, group, here));
+      leaves.push(...walk(nested, segments, declaredHere ?? (own0.success ? own0.data : undefined), facets, group, here, budget));
       continue;
     }
     // a leaf: it takes the stricter sensitivity, and the groups' read-only, advanced, facets and optionality
@@ -187,4 +193,6 @@ function walk(
   return leaves;
 }
 
+/** Groups nested deeper than this, or more groups walked than this, stop as one structured field (a schema built afresh on every access). */
 const MAX_DEPTH = 16;
+const MAX_GROUPS = 64;
