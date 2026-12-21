@@ -207,4 +207,4 @@ function walk(
 
 /** Groups nested deeper than this, or more groups walked than this, stop as one structured field (a schema built afresh on every access). */
 const MAX_DEPTH = 16;
-const MAX_GROUPS = 64;
+const MAX_GROUPS = 32;

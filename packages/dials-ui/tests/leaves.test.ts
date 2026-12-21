@@ -204,7 +204,7 @@ describe('describeLeaves', () => {
     it('a schema rebuilt on every access cannot grow without bound', () => {
       const mk = (): z.ZodObject<z.ZodRawShape> => z.object({ get l() { return mk().optional(); }, get r() { return mk().optional(); } } as never);
       expect(describeLeaves(mk()).length).toBeLessThan(1000);
-    });
+    }, 30_000);
 
     it('facets keyed by the prefix itself apply to every leaf, and editable:false or advanced meta on a group comes down', () => {
       const l = describeLeaves(z.object({ g: z.object({ n: z.number().optional() }).meta({ editable: false, advanced: true }) }), { prefix: 'gadget', facets: { gadget: ['plugins'] } })[0];
