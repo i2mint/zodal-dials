@@ -1,7 +1,7 @@
 /** combine / resolveConflicts: two peer mappings without a precedence, conflicts as part of the result. */
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { combine, combineStrategyFrom, defineDials, pathKey, resolve, resolveConflicts } from '../src/index.js';
+import { combine, combineStrategyFrom, defineDials, makeSecretRef, pathKey, resolve, resolveConflicts } from '../src/index.js';
 import { combine as lightCombine } from '../src/cascade-entry.js';
 
 describe('combine: union', () => {
@@ -137,6 +137,56 @@ describe('resolveConflicts', () => {
     const before = JSON.stringify(c);
     resolveConflicts(c, () => 'b');
     expect(JSON.stringify(c)).toBe(before);
+  });
+});
+
+describe('secrets in conflicts (#57)', () => {
+  const dials = defineDials(z.object({ theme: z.string(), apiKey: z.string(), llm: z.object({ model: z.string(), apiKey: z.string() }).optional() }));
+  const { sensitivityFor } = dials;
+  const [mine, theirs] = ['PLAIN-mine', 'PLAIN-theirs'];
+
+  it('shows a SecretRef for each side, and settles with the real value', () => {
+    const r = combine({ theme: 'dark', apiKey: mine }, { theme: 'light', apiKey: theirs }, { sensitivityFor });
+    const [theme, key] = [r.conflicts[0]!, r.conflicts[1]!];
+    expect(theme).toMatchObject({ a: 'dark', b: 'light' });
+    expect('masked' in theme).toBe(false);
+    expect(key).toMatchObject({ key: 'apiKey', a: { _tag: 'SecretRef', isSet: true }, b: { _tag: 'SecretRef', isSet: true }, masked: true });
+    expect(JSON.stringify(r)).not.toContain('PLAIN');
+    expect(JSON.stringify(structuredClone(r))).not.toContain('PLAIN');
+    const half = resolveConflicts(r, { theme: 'a' });
+    expect(JSON.stringify(half)).not.toContain('PLAIN');
+    expect(resolveConflicts(half, { apiKey: 'b' })).toEqual({ value: { theme: 'dark', apiKey: theirs }, conflicts: [] });
+    expect(resolveConflicts(r, { apiKey: { value: 'new' } }).value).toEqual({ apiKey: 'new' });
+  });
+
+  it('a side with an empty secret says it is not set', () => {
+    expect(combine({ apiKey: '' }, { apiKey: mine }, { sensitivityFor }).conflicts[0]).toMatchObject({ a: { isSet: false }, b: { isSet: true } });
+  });
+
+  it('masks a secret inside an object or a list that conflicts as a whole, and one under a secret container', () => {
+    const byName = (key: string) => (/apiKey$|^vault$/.test(key) ? 'secret' : 'public') as 'secret' | 'public';
+    const strategyFor = () => undefined;
+    const asWhole = combine({ llm: { model: 'm1', apiKey: mine } }, { llm: { model: 'm2', apiKey: theirs } }, { sensitivityFor: byName, strategyFor: (path) => (path[0] === 'llm' ? 'conflict' : undefined) });
+    expect(asWhole.conflicts[0]).toMatchObject({ a: { model: 'm1', apiKey: { _tag: 'SecretRef', key: 'llm.apiKey' } }, b: { model: 'm2' }, masked: true });
+    expect(resolveConflicts(asWhole, { llm: 'a' }).value).toEqual({ llm: { model: 'm1', apiKey: mine } });
+    const list = combine({ servers: [{ host: 'h', apiKey: mine }] }, { servers: 'none' }, { sensitivityFor: byName, strategyFor });
+    expect(list.conflicts[0]).toMatchObject({ a: [{ host: 'h', apiKey: { _tag: 'SecretRef' } }], b: 'none' });
+    const under = combine({ vault: { entry: mine } }, { vault: { entry: theirs } }, { sensitivityFor: byName });
+    expect(under.conflicts[0]).toMatchObject({ key: 'vault.entry', a: { _tag: 'SecretRef' }, b: { _tag: 'SecretRef' } });
+    expect(JSON.stringify([asWhole, list, under])).not.toContain('PLAIN');
+  });
+
+  it('a copy of a masked conflict is refused, not settled with its SecretRef', () => {
+    const r = combine({ apiKey: mine }, { apiKey: theirs }, { sensitivityFor });
+    expect(() => resolveConflicts(structuredClone(r), { apiKey: 'a' })).toThrow(/copy of a conflict with a masked secret/);
+    expect(resolveConflicts(structuredClone(r), { apiKey: { value: 'typed' } }).value).toEqual({ apiKey: 'typed' });
+  });
+
+  it('nothing is masked without sensitivityFor, nor a side that is already a SecretRef', () => {
+    expect(combine({ apiKey: mine }, { apiKey: theirs }).conflicts[0]).toEqual({ path: ['apiKey'], key: 'apiKey', a: mine, b: theirs, sources: ['a', 'b'], reason: 'different' });
+    const ref = makeSecretRef('apiKey', true);
+    const r = combine({ apiKey: ref }, { apiKey: theirs }, { sensitivityFor });
+    expect(resolveConflicts(r, { apiKey: 'a' }).value).toEqual({ apiKey: ref });
   });
 });
 

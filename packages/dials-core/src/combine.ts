@@ -27,12 +27,15 @@
  * Items of a set are compared structurally (key order does not matter). A set that intersects to nothing is `[]`
  * (a real value: "none"), unlike an object with nothing in common, which is left out.
  *
- * Pass plain layers with secrets already redacted to `SecretRef` (a stored layer is): conflicts carry the
- * values as they are, to be shown.
+ * Conflicts carry the values as they are, to be shown. With `sensitivityFor` (`dials.sensitivityFor`)
+ * the secret ones are a `SecretRef` instead, and `resolveConflicts` still settles them with the real
+ * values. `value` is the data to apply: a secret both sides agree on, or only one has, is in it as given.
  */
 
 import { deepClone, deepEqual, isPlainObject } from './util.js';
-import type { MergeStrategy, SettingKey, SettingValue } from './model.js';
+import { isSecretRef } from './model.js';
+import type { MergeStrategy, Sensitivity, SettingKey, SettingValue } from './model.js';
+import { isMeaningfullySet, makeSecretRef } from './secrets.js';
 
 /** Whether to keep what either side has, or only what both have. */
 export type CombineMode = 'union' | 'intersection';
@@ -50,6 +53,11 @@ export interface CombineOptions {
   strategyFor?: (path: readonly string[]) => CombineStrategy | undefined;
   /** What to call the two sides in a conflict's sources. Default `['a', 'b']`. */
   sources?: readonly [string, string];
+  /**
+   * How sensitive a setting is, by its dotted key (pass `dials.sensitivityFor`). A conflict then shows
+   * a `SecretRef` for each secret value, also for one inside an object or a list, and never its text.
+   */
+  sensitivityFor?: (key: SettingKey) => Sensitivity;
 }
 
 /** A path where the two sides disagree and nothing in the strategy settles it. */
@@ -66,7 +74,15 @@ export interface CombineConflict {
   sources: readonly [string, string];
   /** Why they disagree. */
   reason: 'different' | 'order';
+  /** Present when `a` or `b` shows a `SecretRef` in place of a secret (`CombineOptions.sensitivityFor`). */
+  masked?: true;
 }
+
+/**
+ * The real values behind a masked conflict. Kept outside the conflict, so nothing that prints, stores
+ * or sends one carries the secret: only this very object, in this process, can still be settled by a side.
+ */
+const unmasked = new WeakMap<CombineConflict, { a: SettingValue; b: SettingValue }>();
 
 export interface CombineResult {
   /** What the sides agree on (a conflicted path is absent from it). */
@@ -129,7 +145,26 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   const conflicts: CombineConflict[] = [];
 
   const conflict = (path: string[], va: SettingValue, vb: SettingValue, reason: CombineConflict['reason'] = 'different'): void => {
-    conflicts.push({ path, key: pathKey(path), a: deepClone(va), b: deepClone(vb), sources, reason });
+    const real = { a: deepClone(va), b: deepClone(vb) };
+    const above = path.slice(0, -1).some((_, i) => isSecret(path.slice(0, i + 1)));
+    const shown = { a: shownAt(path, real.a, above), b: shownAt(path, real.b, above) };
+    const masked = shown.a !== real.a || shown.b !== real.b;
+    const c: CombineConflict = { path, key: pathKey(path), ...shown, sources, reason, ...(masked ? { masked } : {}) };
+    if (masked) unmasked.set(c, real);
+    conflicts.push(c);
+  };
+
+  const isSecret = (path: readonly string[]): boolean => options.sensitivityFor?.(pathKey(path)) === 'secret';
+  /** `v` with a `SecretRef` in place of every secret in it; `v` itself when it holds none. */
+  const shownAt = (path: readonly string[], v: SettingValue, secret = false): SettingValue => {
+    if (!options.sensitivityFor || isSecretRef(v)) return v;
+    if (secret || isSecret(path)) return makeSecretRef(pathKey(path), isMeaningfullySet(v));
+    if (!Array.isArray(v) && !isPlainObject(v)) return v;
+    const items = Object.entries(v).map(([k, item]) => [k, item, shownAt([...path, k], item)] as const);
+    if (items.every(([, item, shown]) => item === shown)) return v;
+    const out: Record<string, unknown> | unknown[] = Array.isArray(v) ? [] : {};
+    for (const [k, , shown] of items) setOwn(out as Record<string, unknown>, k, shown);
+    return out;
   };
 
   /** The combined value at `path`, or `ABSENT` when nothing is to be kept there (a conflict, or an intersection with no overlap). */
@@ -198,8 +233,13 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
 }
 
 function pick(c: CombineConflict, choice: Exclude<ConflictChoice, undefined> | string): SettingValue {
-  if (choice === 'a' || choice === c.sources[0]) return c.a;
-  if (choice === 'b' || choice === c.sources[1]) return c.b;
+  const side = choice === 'a' || choice === c.sources[0] ? 'a' : choice === 'b' || choice === c.sources[1] ? 'b' : undefined;
+  if (side) {
+    if (!c.masked) return c[side];
+    const real = unmasked.get(c);
+    if (!real) throw new TypeError(`resolveConflicts: '${c.key}' is a copy of a conflict with a masked secret, which does not carry the value: settle the conflict combine() returned, or answer { value }`);
+    return real[side];
+  }
   if (typeof choice === 'object' && choice !== null && own(choice as unknown as Record<string, unknown>, 'value')) return choice.value;
   throw new TypeError(`resolveConflicts: unknown choice for '${c.key}': expected 'a', 'b', a source name (${c.sources.join(', ')}) or { value }`);
 }

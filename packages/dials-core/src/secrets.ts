@@ -23,7 +23,7 @@ export function makeSecretRef(key: SettingKey, isSet: boolean): SecretRef {
 }
 
 /** Whether a raw value counts as "set" for masking purposes (not undefined/null/empty-string/UNSET). */
-function isMeaningfullySet(v: SettingValue): boolean {
+export function isMeaningfullySet(v: SettingValue): boolean {
   return !isUnset(v) && v !== undefined && v !== null && v !== '';
 }
 

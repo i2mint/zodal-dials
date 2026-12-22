@@ -43,7 +43,19 @@ settled.conflicts; // [] once everything is settled; a result with conflicts lef
 
 An intersection of two sets with nothing in common is `[]`, a real value ("none"), where two objects with nothing in common are left out. `resolveConflicts` takes `'a'`, `'b'`, a source name, or `{ value }` and throws on anything else; a record of choices is keyed by the dotted key and refuses a result where two conflicts share one (use a function and `conflict.path`).
 
-**Secrets:** conflicts carry the values as they are, to be shown. Pass layers with secrets already redacted to `SecretRef` (a stored layer is). The conflict-UI slice should take an `isSecret` option that masks `a` and `b`.
+## Secrets
+
+A conflict is made to be shown, so its `a` and `b` are the values as they are. Pass `sensitivityFor` to show a `SecretRef` in place of each secret, wherever it sits in the value:
+
+```ts
+const both = combine(mine, shared, { sensitivityFor: dials.sensitivityFor });
+both.conflicts[0]; // { key: 'apiKey', a: { _tag: 'SecretRef', isSet: true, … }, b: { … }, masked: true, … }
+resolveConflicts(both, { apiKey: 'a' }).value.apiKey; // the first side's real key
+```
+
+- A masked conflict does not carry the secret: logging, storing or sending it gives the `SecretRef` only. The real values stay in the process that called `combine`, for the conflict objects it returned; choosing a side on a copy throws instead of writing a `SecretRef` over a real secret.
+- `value` is the data to apply, not to show. A secret both sides agree on, or that only one side has, is in it as given (`maskSecrets` makes a version to show).
+- Whether two secrets differ is still told: that is what the conflict is.
 
 ## Views as overlays
 
