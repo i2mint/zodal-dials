@@ -21,6 +21,12 @@ export function normalizeKey(key: string): string {
 const SECRET_NAME =
   /(?:^| )(secret|secrets|secret ?id|passwords?|passwd|credentials?|tokens?|api ?keys?|access ?keys?|private ?keys?|client ?secret|refresh ?token|access ?token|auth ?token)(?: |$)/;
 
+/** The words that make a secret name of the word after them (`api key`): every other two-word form above has a word that matches alone. */
+const SECRET_PREFIXES = new Set(['api', 'access', 'private']);
+
+/** What of a word matters to the names judged after it: itself when it can begin a secret name, else nothing. */
+export const secretPrefix = (word: string): string => (SECRET_PREFIXES.has(word) ? word : '');
+
 /** Whether a key's name says it holds a secret (`apiKey`, `client_secret`, `auth.token`...). */
 export function secretByName(key: string): boolean {
   return SECRET_NAME.test(normalizeKey(key));
