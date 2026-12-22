@@ -58,6 +58,8 @@ export {
   extractDefaults,
   keyMergeStrategy,
   classifySensitivity,
+  declaredSensitivity,
+  stricterSensitivity,
 } from './schema.js';
 
 export {
