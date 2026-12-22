@@ -315,6 +315,9 @@ regression test. Do not re-introduce:
   every container (object, array, record, map, set, tuple, union, intersection) — a secret-named field *inside* a container value
   classifies the **whole** setting as secret (an irreducible nested value can't be masked field-by-field).
   Nested names are judged by their dotted path, so `openai: { api: { key } }` is as secret as `openai.api.key`.
+  A nested field that declares itself `public` is not judged by its name, but a **declared** secret inside a
+  container counts whatever the container declares. Put `.meta()` last in a chain: before zod 4.4 (seen on
+  4.1.13) a check added after it (`.meta({ secret: true }).min(1)`) drops the meta.
 - **Out-of-schema keys fail safe.** An ad-hoc layer key not in the schema is still name-classified (a
   `*_token` ad-hoc key → secret), never defaulted to public.
 - **`UNSET` ≠ `null` ≠ `undefined`.** The `UNSET` sentinel is fall-through/abstain (re-expose lower

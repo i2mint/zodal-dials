@@ -62,104 +62,136 @@ export function keyMergeStrategy(field: z.ZodType): MergeStrategy {
 
 /** Zod wrapper types whose `innerType` is the value the setting holds. */
 const WRAPPERS = new Set(['optional', 'nullable', 'default', 'prefault', 'catch', 'readonly', 'nonoptional', 'promise']);
-const MAX_WRAPPER_DEPTH = 16;
+/** Wrapper layers read before giving up (a `z.lazy` that returns a new `z.lazy` each time). */
+const MAX_LAYERS = 256;
 
 const defOf = (schema: z.ZodType): Record<string, unknown> => (schema as unknown as { _zod?: { def?: Record<string, unknown> } })._zod?.def ?? {};
 const isSchema = (x: unknown): x is z.ZodType => typeof x === 'object' && x !== null && '_zod' in x;
 
-/**
- * Every layer a `.meta()` could sit on, outermost first: the schema, each wrapper under it, BOTH
- * sides of a pipe (`.pipe()`, `z.preprocess`) and what a `z.lazy` returns.
- */
-function metaLayers(schema: z.ZodType): z.ZodType[] {
-  const seen = new Set<z.ZodType>();
-  const visit = (node: unknown, depth: number): void => {
-    if (!isSchema(node) || seen.has(node) || depth > MAX_WRAPPER_DEPTH) return;
-    seen.add(node);
-    const def = defOf(node);
-    if (def.type === 'pipe') {
-      visit(def.in, depth + 1);
-      visit(def.out, depth + 1);
-    } else if (def.type === 'lazy') {
-      visit((node as unknown as { _zod: { innerType?: unknown } })._zod.innerType, depth + 1); // the getter's schema, cached by zod
-    } else if (WRAPPERS.has(String(def.type))) visit(def.innerType, depth + 1);
-  };
-  visit(schema, 0);
-  return [...seen];
+/** The `z.lazy` schemas whose getter is known to answer. */
+const answering = new WeakSet<z.ZodType>();
+
+/** The schema a `z.lazy` returns, or `undefined` while its getter throws (it names a schema not made yet). */
+function lazyInner(schema: z.ZodType): unknown {
+  if (!answering.has(schema)) {
+    try {
+      // Zod reads the getter once and keeps what it got, even nothing: ask first, or a throw here would break the schema.
+      (defOf(schema).getter as () => unknown)();
+    } catch {
+      return undefined;
+    }
+    answering.add(schema);
+  }
+  return (schema as unknown as { _zod: { innerType?: unknown } })._zod.innerType;
+}
+
+/** The schemas one wrapper layer holds: both sides of a pipe (`.pipe()`, `z.preprocess`), else at most one. */
+function wrappedBy(schema: z.ZodType): unknown[] {
+  const def = defOf(schema);
+  if (def.type === 'pipe') return [def.in, def.out];
+  if (def.type === 'lazy') return [lazyInner(schema)];
+  return WRAPPERS.has(String(def.type)) ? [def.innerType] : [];
+}
+
+/** Every layer a `.meta()` could sit on, outermost first; `undefined` when they cannot all be read. */
+function metaLayers(schema: z.ZodType): z.ZodType[] | undefined {
+  const layers = new Set<z.ZodType>([schema]);
+  for (const layer of layers) {
+    for (const inner of wrappedBy(layer)) {
+      if (!isSchema(inner) || layers.size >= MAX_LAYERS) return undefined;
+      layers.add(inner); // the loop goes on to it
+    }
+  }
+  return [...layers];
 }
 
 const STRICTNESS: Record<Sensitivity, number> = { public: 0, sensitive: 1, secret: 2 };
 
+/** The stricter of two sensitivities. */
+export const stricterSensitivity = (a: Sensitivity, b: Sensitivity): Sensitivity => (STRICTNESS[a] >= STRICTNESS[b] ? a : b);
+
 /**
  * The sensitivity a schema's own `.meta()` declares (`{ secret: true }` or `{ sensitivity }`), the
  * strictest over every layer it could sit on, or `undefined` when none says. A meta under
- * `.readonly()`, `.catch()`, a pipe or the middle of a chain counts like one on the outside.
+ * `.readonly()`, `.catch()`, a pipe or the middle of a chain counts like one on the outside. A
+ * schema whose layers cannot be read (a `z.lazy` whose getter throws) is `secret`.
  */
 export function declaredSensitivity(field: z.ZodType): Sensitivity | undefined {
+  const layers = metaLayers(field);
+  if (!layers) return 'secret';
   let strictest: Sensitivity | undefined;
-  for (const layer of metaLayers(field)) {
+  for (const layer of layers) {
     const meta = readMeta(layer);
     const here = meta.secret === true ? 'secret' : meta.sensitivity;
-    if (here !== 'secret' && here !== 'sensitive' && here !== 'public') continue;
-    if (strictest === undefined || STRICTNESS[here] > STRICTNESS[strictest]) strictest = here;
+    if (here === 'secret' || here === 'sensitive' || here === 'public') strictest = stricterSensitivity(here, strictest ?? here);
   }
   return strictest;
 }
 
-/** Maximum nesting depth searched for a nested secret (settings schemas are rarely deeper). */
-const MAX_SECRET_DEPTH = 8;
-/** Schemas looked at before giving up and calling the setting secret (a `z.lazy` that builds a new schema each time). */
-const MAX_SECRET_VISITS = 4_000;
+/** Containers looked into before calling the setting secret (a `z.lazy` that builds a new schema each time). */
+const MAX_CONTAINERS = 2_000;
 
-/** The schemas directly inside a container (array, set, map, record, tuple, union, intersection), an
- *  object's catchall included. An object's fields are handled separately: their KEY names count. */
-function childSchemas(container: z.ZodType): z.ZodType[] {
+/** What a container holds under a key of its own: an object's fields, a record's fixed keys. */
+function namedChildren(container: z.ZodType): [string, z.ZodType][] {
+  if (container instanceof z.ZodObject) return Object.entries(getObjectShape(container));
+  const { type, keyType, valueType } = defOf(container);
+  if (type !== 'record' || !isSchema(keyType) || !isSchema(valueType)) return [];
+  const keys = (keyType as unknown as { _zod: { values?: Iterable<unknown> } })._zod.values ?? [];
+  return [...keys].map((key) => [String(key), valueType]);
+}
+
+/** What it holds without one: elements, values, tuple items, options, both sides of an intersection, an object's catchall, a template's parts. */
+function unnamedChildren(container: z.ZodType): z.ZodType[] {
   const def = defOf(container);
-  return [def.element, def.keyType, def.valueType, def.items, def.rest, def.options, def.left, def.right, def.catchall].flat().filter(isSchema);
+  return [def.element, def.keyType, def.valueType, def.items, def.rest, def.options, def.left, def.right, def.catchall, def.parts].flat().filter(isSchema);
 }
 
 /**
- * True if a (possibly nested) schema declares a secret: by `.meta`, by a secret name, or recursively
- * inside an object/array/record/tuple/union/intersection. `path` is the dotted name so far, so a
- * name split over two levels (`api` > `key`) is judged as the flat key `api.key` would be.
- * Fail-safe basis for whole-value masking.
+ * Whether a (possibly nested) schema holds a secret: a declared one, or, with `byName`, a field with
+ * a secret name. A nested name is judged by its dotted path from `path`, so `api` > `key` is what the
+ * flat key `api.key` would be; a field that declares itself `public` is not judged by name, nor is
+ * what it holds. The fail-safe basis for masking the whole value.
  */
-function containsSecret(field: z.ZodType, path: string): boolean {
-  // A schema met again under the same last key can hold nothing new (a secret name spans two words at most).
+function containsSecret(field: z.ZodType, path: string, byName: boolean): boolean {
+  // Breadth first, so no nesting is too deep. A schema met again under the same last key holds nothing
+  // new: a secret name spans two words at most.
+  const queue: { node: z.ZodType; at: string; byName: boolean }[] = [{ node: field, at: path, byName }];
   const seen = new Map<z.ZodType, Set<string>>();
-  let visits = 0;
-  const search = (node: z.ZodType, at: string, depth: number): boolean => {
-    if (depth > MAX_SECRET_DEPTH) return false;
-    if (++visits > MAX_SECRET_VISITS) return true;
-    if (declaredSensitivity(node) === 'secret') return true;
-    for (const layer of metaLayers(node)) {
-      const last = at.slice(at.lastIndexOf('.') + 1);
-      const names = seen.get(layer) ?? new Set();
-      if (names.has(last)) continue;
-      seen.set(layer, names.add(last));
-      if (layer instanceof z.ZodObject) {
-        for (const [key, sub] of Object.entries(getObjectShape(layer))) {
-          const name = `${at}.${key}`;
-          if (secretByName(name) || search(sub, name, depth + 1)) return true;
-        }
+  let containers = 0;
+  for (const { node, at, byName } of queue) {
+    const declared = declaredSensitivity(node);
+    if (declared === 'secret') return true;
+    const judged = byName && declared !== 'public';
+    const as = `${judged} ${at.slice(at.lastIndexOf('.') + 1)}`;
+    for (const layer of metaLayers(node) ?? []) {
+      const met = seen.get(layer) ?? new Set();
+      if (met.has(as)) continue;
+      seen.set(layer, met.add(as));
+      const named = namedChildren(layer);
+      const unnamed = unnamedChildren(layer);
+      if (named.length + unnamed.length && ++containers > MAX_CONTAINERS) return true;
+      for (const [key, child] of named) {
+        const name = `${at}.${key}`;
+        if (judged && secretByName(name) && declaredSensitivity(child) !== 'public') return true;
+        queue.push({ node: child, at: name, byName: judged });
       }
-      if (childSchemas(layer).some((child) => search(child, at, depth + 1))) return true;
+      for (const child of unnamed) queue.push({ node: child, at, byName: judged });
     }
-    return false;
-  };
-  return search(field, path, 0);
+  }
+  return false;
 }
 
 /**
- * Classify a setting's sensitivity: what its `.meta()` declares first ({@link declaredSensitivity}),
- * then field-name heuristics, then — for a container-valued setting — a fail-safe recursion: if any
- * nested field is secret, the WHOLE setting is classified `secret`, so masking/redaction protects
- * the nested value (an irreducible nested value cannot be masked field-by-field). `field` is optional
- * so out-of-schema (ad-hoc) layer keys are still name-classified rather than defaulting to `public`.
+ * Classify a setting's sensitivity: what its `.meta()` declares ({@link declaredSensitivity}), else
+ * its name. A container-valued setting that holds a secret is `secret` as a WHOLE, so
+ * masking/redaction protects the nested value (an irreducible nested value cannot be masked
+ * field-by-field): a declared secret inside always counts, a secret name inside only when the
+ * setting declares nothing. `field` is optional so out-of-schema (ad-hoc) layer keys are still
+ * name-classified rather than defaulting to `public`.
  */
 export function classifySensitivity(key: string, field?: z.ZodType): Sensitivity {
   const declared = field && declaredSensitivity(field);
-  if (declared) return declared;
-  if (secretByName(key)) return 'secret';
-  return field && containsSecret(field, key) ? 'secret' : 'public';
+  if (declared === 'secret' || (!declared && secretByName(key))) return 'secret';
+  if (field && containsSecret(field, key, !declared)) return 'secret';
+  return declared ?? 'public';
 }

@@ -59,6 +59,7 @@ export {
   keyMergeStrategy,
   classifySensitivity,
   declaredSensitivity,
+  stricterSensitivity,
 } from './schema.js';
 
 export {
