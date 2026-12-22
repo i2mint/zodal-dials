@@ -9,14 +9,15 @@
  *   (never to the config store). The provider stores each secret value JSON-ENCODED (so an object/
  *   array-valued secret — which the container fail-safe classification produces — survives losslessly);
  *   use `revealSetting` to decode it back. On `load`, config values come back plus a MASKED
- *   `SecretRef` for every secret the backend holds — never plaintext.
+ *   `SecretRef` for every secret the backend holds — never plaintext. On `save`, a `SecretRef` means
+ *   "as it is": what was loaded can be saved back without the placeholder taking the secret's place.
  *
  * Cross-store `save` is best-effort, not atomic: secrets are written first, so a secret-write failure
  * aborts before the visible config part is committed. A read-only config store causes `save` to throw
  * (rather than silently drop) when there is a non-secret part to persist.
  */
 
-import { isUnset, makeSecretRef, splitBySensitivity } from '@zodal/dials-core';
+import { isSecretRef, isUnset, makeSecretRef, splitBySensitivity } from '@zodal/dials-core';
 import type { Layer, LayerStore, LayerStoreCapabilities, SecretBackend, Sensitivity, SettingKey } from '@zodal/dials-core';
 
 /** An in-memory `SecretBackend` (reference implementation; dev/test). Holds string blobs in a Map. */
@@ -88,7 +89,9 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
     },
 
     async save(layer: Layer): Promise<void> {
-      const { config: configPart, secrets: secretPart } = splitBySensitivity(layer, sensitivityFor);
+      // Nor is a SecretRef a setting of the config store, however its key is classified today.
+      const given = Object.fromEntries(Object.entries(layer).filter(([key, value]) => !isSecretRef(value) || sensitivityFor(key) === 'secret'));
+      const { config: configPart, secrets: secretPart } = splitBySensitivity(given, sensitivityFor);
       const hasConfigPart = Object.keys(configPart).length > 0;
       if (hasConfigPart && !config.save) {
         throw new Error('@zodal/dials-store-secret: the config store is read-only; cannot persist non-secret settings');
@@ -96,6 +99,8 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       // Secrets first: a secret-write failure aborts before the visible config part is committed.
       // Values are JSON-encoded so object/array-valued secrets survive losslessly (see revealSetting).
       for (const [key, value] of Object.entries(secretPart)) {
+        // A SecretRef is what `load` put there for a stored secret: it holds no value to store.
+        if (isSecretRef(value)) continue;
         if (isUnset(value)) await secrets.delete(key);
         else if (value !== undefined && value !== null) await secrets.set(key, JSON.stringify(value));
       }
