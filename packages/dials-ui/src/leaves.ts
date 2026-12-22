@@ -10,7 +10,7 @@
  */
 
 import { z } from 'zod';
-import { classifySensitivity, defineDials, readMeta } from '@zodal/dials-core';
+import { classifySensitivity, declaredSensitivity, defineDials, readMeta } from '@zodal/dials-core';
 import type { Sensitivity } from '@zodal/dials-core';
 import { unwrapZodSchema } from '@zodal/core';
 import { describeSettings } from './introspect.js';
@@ -93,42 +93,10 @@ interface Inherited {
 const RANK: Record<Sensitivity, number> = { public: 0, sensitive: 1, secret: 2 };
 const stricter = (a: Sensitivity, b: Sensitivity): Sensitivity => (RANK[a] >= RANK[b] ? a : b);
 
-/**
- * Every layer a `.meta()` could sit on: the wrappers, BOTH sides of a pipe (`.pipe()`, `z.preprocess`) and
- * what a `z.lazy` returns. Fail-safe for secrecy, so a secret meta on the output side is seen too.
- */
-function metaLayers(schema: z.ZodType): z.ZodType[] {
-  const seen = new Set<z.ZodType>();
-  const visit = (node: z.ZodType | undefined, depth: number): void => {
-    if (!node || seen.has(node) || depth > MAX_UNWRAP_DEPTH) return;
-    seen.add(node);
-    const def = (node as unknown as { _zod?: { def?: { type?: string; innerType?: z.ZodType; in?: z.ZodType; out?: z.ZodType; getter?: () => z.ZodType } } })._zod?.def;
-    if (!def) return;
-    if (def.type === 'pipe') {
-      visit(def.in, depth + 1);
-      visit(def.out, depth + 1);
-    } else if (def.type === 'lazy' && typeof def.getter === 'function') {
-      visit(def.getter(), depth + 1);
-    } else if (WRAPPERS.has(def.type ?? '')) visit(def.innerType, depth + 1);
-  };
-  visit(schema, 0);
-  return [...seen];
-}
-
-/** A node's own sensitivity: the strictest `.meta()` override on any wrapper layer (`.readonly()`, `.catch()`,
- *  `.pipe()` ... hide an inner meta from `readMeta`), else its name (`key` is the whole dotted path, so
- *  `api` > `key` is `api.key`, as the host judges a flat key). Not by what it holds: a `host` next to an
- *  `apiKey` stays public, the leaf is classified on its own. */
-function ownSensitivity(key: string, schema: z.ZodType): Sensitivity {
-  let explicit: Sensitivity | undefined;
-  for (const layer of metaLayers(schema)) {
-    const meta = readMeta(layer);
-    const here: Sensitivity | undefined =
-      meta.secret === true || meta.sensitivity === 'secret' ? 'secret' : meta.sensitivity === 'sensitive' ? 'sensitive' : meta.sensitivity === 'public' ? 'public' : undefined;
-    if (here !== undefined) explicit = explicit === undefined ? here : stricter(explicit, here);
-  }
-  return explicit ?? classifySensitivity(key);
-}
+/** A node's own sensitivity: what its `.meta()` declares on any wrapper layer, else its name (`key` is
+ *  the whole dotted path, so `api` > `key` is `api.key`, as the host judges a flat key). Not by what it
+ *  holds: a `host` next to an `apiKey` stays public, the leaf is classified on its own. */
+const ownSensitivity = (key: string, schema: z.ZodType): Sensitivity => declaredSensitivity(schema) ?? classifySensitivity(key);
 
 const metaFacets = (meta: Record<string, unknown>): string[] => (Array.isArray(meta.facets) ? meta.facets.map((f) => String(f)) : []);
 const unique = (values: string[]): string[] => [...new Set(values)];

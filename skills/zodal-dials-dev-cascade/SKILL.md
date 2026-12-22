@@ -197,7 +197,8 @@ interface SecretBackend { has; get; reveal; set; delete; }   // satellite store 
 ```
 
 - Classification is `classifySensitivity(key, field?)` (`src/schema.ts`): `.meta({ secret: true })` /
-  `.meta({ sensitivity })` override first, then a field-name heuristic (`secret`/`password`/`token`/
+  `.meta({ sensitivity })` first (`declaredSensitivity`: the strictest over every wrapper layer, both
+  sides of a pipe and a `z.lazy`'s schema), then a field-name heuristic (`secret`/`password`/`token`/
   `api key`/`access key`/`private key`/`client secret`/`credential`…), then a **fail-safe recursion**
   into container values. `field` is optional so **out-of-schema (ad-hoc) layer keys are still
   name-classified**, never defaulted to public.
@@ -311,8 +312,9 @@ regression test. Do not re-introduce:
   `provenance[key].shadowed[].value`, and `conflicts[].contributors[].value` all carry raw values, and
   `explain()` returns provenance — use `maskEffectiveResult`, never a hand-rolled effective-only mask.
 - **Nested-container secret classification (fail-safe).** `classifySensitivity` recurses into
-  `ZodObject`/`ZodArray`/`ZodRecord`/tuple/union — a secret-named field *inside* a container value
+  every container (object, array, record, map, set, tuple, union, intersection) — a secret-named field *inside* a container value
   classifies the **whole** setting as secret (an irreducible nested value can't be masked field-by-field).
+  Nested names are judged by their dotted path, so `openai: { api: { key } }` is as secret as `openai.api.key`.
 - **Out-of-schema keys fail safe.** An ad-hoc layer key not in the schema is still name-classified (a
   `*_token` ad-hoc key → secret), never defaulted to public.
 - **`UNSET` ≠ `null` ≠ `undefined`.** The `UNSET` sentinel is fall-through/abstain (re-expose lower

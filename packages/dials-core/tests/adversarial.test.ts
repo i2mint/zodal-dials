@@ -209,3 +209,86 @@ describe('secrets nested in containers (array / record / tuple / union / deep) a
     expect(d.sensitivityFor('rows')).toBe('public');
   });
 });
+
+describe('a declared secret is found under every wrapper, and its default stays masked (#55)', () => {
+  const secret = z.string().meta({ secret: true });
+  const wrapped: Record<string, z.ZodType> = {
+    optional: secret.optional(),
+    nullable: secret.nullable().default(SECRET),
+    default: secret.default(SECRET),
+    prefault: secret.prefault(SECRET),
+    catch: secret.catch(SECRET),
+    readonly: secret.default(SECRET).readonly(),
+    nonoptional: secret.optional().nonoptional(),
+    'pipe, input side': secret.pipe(z.string()).default(SECRET),
+    'pipe, output side': z.string().pipe(secret).default(SECRET),
+    transform: secret.transform((v) => v).prefault(SECRET),
+    preprocess: z.preprocess((v) => v, secret).default(SECRET),
+    lazy: z.lazy(() => secret).default(SECRET),
+    'middle of a chain': z.string().optional().meta({ secret: true }).default(SECRET),
+    'sensitivity spelling, deep': z.string().meta({ sensitivity: 'secret' }).catch('').readonly().default(SECRET),
+  };
+  it.each(Object.entries(wrapped))('%s', (_label, field) => {
+    const inside: Record<string, z.ZodType> = { plain: field, nested: z.object({ value: field }), list: z.array(field) };
+    for (const [key, schema] of Object.entries(inside)) {
+      const d = defineDials(z.object({ [key]: schema }));
+      expect(d.sensitivityFor(key)).toBe('secret');
+      expect(leaks(d.resolve([], { maskSecrets: true }), SECRET)).toBe(false);
+    }
+  });
+
+  it('the strictest layer wins: an outer `public` does not undo an inner secret', () => {
+    expect(classifySensitivity('a.b', secret.readonly().meta({ sensitivity: 'public' }))).toBe('secret');
+    expect(classifySensitivity('a.b', z.string().meta({ sensitivity: 'sensitive' }).catch('').meta({ sensitivity: 'public' }))).toBe('sensitive');
+  });
+
+  it('`public` still overrides a secret-looking name, under a wrapper too', () => {
+    expect(classifySensitivity('llm.maxTokens', z.number().meta({ sensitivity: 'public' }).catch(1).readonly())).toBe('public');
+  });
+});
+
+describe('a secret name split over two levels (#55)', () => {
+  const split = z.object({ key: z.string() }).default({ key: SECRET });
+  it.each([
+    ['in one setting', 'openai', z.object({ api: split })],
+    ['across the setting boundary', 'api', split],
+    ['through a list', 'api', z.array(z.object({ key: z.string() }))],
+    ['through a record and a union', 'openai', z.object({ api: z.record(z.string(), z.union([z.string(), z.object({ key: z.string() })])) })],
+    ['under a wrapper unwrap does not know', 'openai', z.object({ api: split.readonly() }).catch({ api: { key: SECRET } })],
+  ] as Array<[string, string, z.ZodType]>)('%s, like the flat key would be', (_label, key, field) => {
+    expect(classifySensitivity(`${key}.api.key`)).toBe('secret');
+    expect(classifySensitivity(key, field)).toBe('secret');
+  });
+
+  it('a `key` under another name stays public', () => {
+    expect(classifySensitivity('shortcut', z.object({ save: z.object({ key: z.string() }) }))).toBe('public');
+  });
+});
+
+describe('the search for a nested secret reaches every container and always ends (#55)', () => {
+  it.each([
+    ['intersection', z.object({ a: z.string() }).and(z.object({ password: z.string() }))],
+    ['tuple rest', z.tuple([z.string()]).rest(z.object({ password: z.string() }))],
+    ['catchall', z.object({ a: z.string() }).catchall(z.string().meta({ secret: true }))],
+    ['map', z.map(z.string(), z.object({ password: z.string() }))],
+    ['set', z.set(z.object({ password: z.string() }))],
+  ] as Array<[string, z.ZodType]>)('%s', (_label, field) => {
+    expect(classifySensitivity('box', field)).toBe('secret');
+  });
+
+  type Tree = { name: string; kids: Tree[] };
+  it('a schema that contains itself is public, or secret by what it holds', () => {
+    const tree: z.ZodType<Tree> = z.lazy(() => z.object({ name: z.string(), kids: z.array(tree) }));
+    expect(classifySensitivity('tree', tree)).toBe('public');
+    const holder: z.ZodType = z.lazy(() => z.object({ kids: z.array(holder), password: z.string() }));
+    expect(classifySensitivity('tree', holder)).toBe('secret');
+    // `key` is only a secret name under `api`, one turn of the loop further
+    const loop: z.ZodType = z.lazy(() => z.object({ key: z.string(), api: loop.optional() }));
+    expect(classifySensitivity('tree', loop)).toBe('secret');
+  });
+
+  it('a schema built afresh at every turn ends, on the safe side', () => {
+    const fresh = (): z.ZodType => z.lazy(() => z.object(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, fresh()]))));
+    expect(classifySensitivity('tree', fresh())).toBe('secret');
+  });
+});
