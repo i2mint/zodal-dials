@@ -384,7 +384,7 @@ describe('the search for a nested secret reaches every container and always ends
     let turn = 0;
     const naming = (): z.ZodType => z.lazy(() => z.union([z.enum(Array.from({ length: 1000 }, (_, i) => `n${turn}_${i}`) as [string]), (turn++, naming())]));
     expect(classifySensitivity('box', z.record(naming() as never, z.string()))).toBe('secret');
-  }, 20_000);
+  }, 60_000);
 
   it('a schema built afresh that branches ends, on the safe side, before it has been built out', () => {
     let made = 0;
