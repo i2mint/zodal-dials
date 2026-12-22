@@ -59,12 +59,13 @@ describe('saving back what was loaded', () => {
     const loaded = await store.load();
     const ref = loaded.apiKey as object;
     const bad: Layer[] = [
-      { apiKey: { ...ref, token: 'NEW' } as never },
+      { apiKey: { ...ref, token: 'NEW' } as never }, // takes the good secret's place
       { other: ref as never },
       { theme: 'z', nested: { token: ref } as never },
     ];
     for (const layer of bad) {
-      await expect(store.save!({ theme: 'changed', ...layer })).rejects.toThrow('SecretRef');
+      // a good new secret goes first: it must not be written either
+      await expect(store.save!({ theme: 'changed', apiKey: 'NEW', ...layer })).rejects.toThrow('SecretRef');
     }
     expect(await revealSetting(secrets, 'apiKey')).toBe('REAL');
     expect(config.kept()).toEqual({ theme: 'light' });
@@ -72,9 +73,11 @@ describe('saving back what was loaded', () => {
 
   it('keeps a config value of a key that stopped being secret', async () => {
     const { secrets, config } = await saved();
-    await config.store.save!({ apiKey: 'PUB' });
+    await config.store.save!({ apiKey: 'PUB', theme: 'light' });
     const later = createSensitiveSettingsProvider({ config: config.store, secrets, sensitivityFor: () => 'public' });
-    await later.save!(await later.load());
-    expect(config.kept()).toEqual({ apiKey: 'PUB' });
+    const loaded = await later.load();
+    expect(loaded).toEqual({ apiKey: 'PUB', theme: 'light' });
+    await later.save!(loaded);
+    expect(config.kept()).toEqual({ apiKey: 'PUB', theme: 'light' });
   });
 });
