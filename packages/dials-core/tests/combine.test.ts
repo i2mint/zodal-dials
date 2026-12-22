@@ -178,14 +178,65 @@ describe('secrets in conflicts (#57)', () => {
 
   it('a copy of a masked conflict is refused, not settled with its SecretRef', () => {
     const r = combine({ apiKey: mine }, { apiKey: theirs }, { sensitivityFor });
-    expect(() => resolveConflicts(structuredClone(r), { apiKey: 'a' })).toThrow(/copy of a conflict with a masked secret/);
+    expect(() => resolveConflicts(structuredClone(r), { apiKey: 'a' })).toThrow(/not the conflict object combine\(\) returned/);
+    expect(() => resolveConflicts({ ...r, conflicts: [new Proxy(r.conflicts[0]!, {})] }, { apiKey: 'a' })).toThrow(/not the conflict object/);
     expect(resolveConflicts(structuredClone(r), { apiKey: { value: 'typed' } }).value).toEqual({ apiKey: 'typed' });
+  });
+
+  it('the SecretRef that was shown is never written over the secret', () => {
+    const r = combine({ apiKey: mine }, { apiKey: theirs }, { sensitivityFor });
+    expect(() => resolveConflicts(r, (c) => ({ value: c.a }))).toThrow(/would overwrite the secret/);
+    expect(() => resolveConflicts(r, (c) => ({ value: { deep: [c.b] } }))).toThrow(/would overwrite the secret/);
+    const ref = makeSecretRef('apiKey', true); // a side that was one already may be kept
+    const stored = combine({ llm: { apiKey: ref, model: mine } }, { llm: 'none' }, { sensitivityFor });
+    expect(resolveConflicts(stored, { llm: { value: { apiKey: ref } } }).value).toEqual({ llm: { apiKey: ref } });
+  });
+
+  it('a real definition: an object with a secret field is hidden whole, its public fields too', () => {
+    const r = combine({ llm: { model: 'm1', apiKey: mine } }, { llm: { model: 'm2', apiKey: mine } }, { sensitivityFor });
+    expect(r.conflicts).toMatchObject([{ key: 'llm.model', a: { _tag: 'SecretRef' }, b: { _tag: 'SecretRef' }, masked: true }]);
+    expect(resolveConflicts(r, { 'llm.model': 'b' }).value).toEqual({ llm: { model: 'm2', apiKey: mine } });
+  });
+
+  it('hides what it cannot look into, what a SecretRef should not carry, and a key judged without its list index', () => {
+    class Account { apiKey = mine; }
+    const sides: [unknown, unknown][] = [
+      [new Account(), 1],
+      [[new Account()], 1],
+      [new Map([['apiKey', mine]]), 1],
+      [{ _tag: 'SecretRef', key: 'x', isSet: true, value: mine }, 1],
+      [[{ key: mine }], 1],
+    ];
+    for (const [a, b] of sides) {
+      const r = combine({ api: a }, { api: b }, { sensitivityFor });
+      expect(r.conflicts[0]!.masked).toBe(true);
+      expect(JSON.stringify(r) + String((r.conflicts[0]!.a as { apiKey?: string }).apiKey)).not.toContain('PLAIN');
+      expect(resolveConflicts(r, { api: 'a' }).value).toEqual({ api: a });
+    }
+    const day = new Date(0);
+    expect(combine({ day }, { day: 1 }, { sensitivityFor }).conflicts[0]).toMatchObject({ a: day, b: 1 });
+  });
+
+  it('masks a conflict about order, and one a function answers', () => {
+    const [one, two] = [{ apiKey: mine }, { apiKey: theirs }];
+    const order = combine({ servers: [one, two] }, { servers: [two, one] }, { sensitivityFor, strategyFor: () => 'ordered' });
+    expect(order.conflicts[0]).toMatchObject({ reason: 'order', masked: true });
+    const answered = combine({ apiKey: mine }, { apiKey: theirs }, { sensitivityFor, strategyFor: () => () => ({ conflict: true }) });
+    expect(answered.conflicts[0]).toMatchObject({ masked: true });
+    expect(JSON.stringify([order, answered])).not.toContain('PLAIN');
+  });
+
+  it('NaN is a value like another: not masked, with the option or without', () => {
+    for (const options of [{}, { sensitivityFor }]) {
+      for (const x of [NaN, [NaN]]) expect('masked' in combine({ x }, { x: 1 }, options).conflicts[0]!).toBe(false);
+    }
   });
 
   it('nothing is masked without sensitivityFor, nor a side that is already a SecretRef', () => {
     expect(combine({ apiKey: mine }, { apiKey: theirs }).conflicts[0]).toEqual({ path: ['apiKey'], key: 'apiKey', a: mine, b: theirs, sources: ['a', 'b'], reason: 'different' });
     const ref = makeSecretRef('apiKey', true);
     const r = combine({ apiKey: ref }, { apiKey: theirs }, { sensitivityFor });
+    expect(r.conflicts[0]!.a).toEqual(ref);
     expect(resolveConflicts(r, { apiKey: 'a' }).value).toEqual({ apiKey: ref });
   });
 });

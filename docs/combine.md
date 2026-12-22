@@ -45,7 +45,7 @@ An intersection of two sets with nothing in common is `[]`, a real value ("none"
 
 ## Secrets
 
-A conflict is made to be shown, so its `a` and `b` are the values as they are. Pass `sensitivityFor` to show a `SecretRef` in place of each secret, wherever it sits in the value:
+A conflict is made to be shown, so its `a` and `b` are the values as they are. Pass `sensitivityFor` to show a `SecretRef` in place of each secret:
 
 ```ts
 const both = combine(mine, shared, { sensitivityFor: dials.sensitivityFor });
@@ -53,7 +53,10 @@ both.conflicts[0]; // { key: 'apiKey', a: { _tag: 'SecretRef', isSet: true, … 
 resolveConflicts(both, { apiKey: 'a' }).value.apiKey; // the first side's real key
 ```
 
-- A masked conflict does not carry the secret: logging, storing or sending it gives the `SecretRef` only. The real values stay in the process that called `combine`, for the conflict objects it returned; choosing a side on a copy throws instead of writing a `SecretRef` over a real secret.
+- A masked conflict does not carry the secret: logging, storing or sending it gives the `SecretRef` only. The real values stay in the process that called `combine`, for the very conflict objects it returned.
+- Choosing a side on a copy or a proxy of one (a state library's draft, say) throws, and so does `{ value }` with the `SecretRef` that was shown: neither writes a `SecretRef` over a real secret. Keep the `masked` field with the values: a copy without it is an ordinary conflict. Editing a masked conflict's `a` or `b` changes only what is shown.
+- `dials.sensitivityFor` judges a whole top-level setting: an object with one secret field is secret, so every conflict in it shows two `SecretRef`s, its public fields included. To hide only the secret part, pass your own function, which is asked for each dotted key (`llm`, `llm.model`, `llm.apiKey`; for a list also `servers.apiKey`, without the index).
+- A value that is no plain data (a class instance, a `Map`; not a `Date`) is hidden whole. Keys are not hidden: do not use a secret as the key of a record.
 - `value` is the data to apply, not to show. A secret both sides agree on, or that only one side has, is in it as given (`maskSecrets` makes a version to show).
 - Whether two secrets differ is still told: that is what the conflict is.
 

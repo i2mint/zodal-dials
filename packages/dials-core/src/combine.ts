@@ -56,6 +56,9 @@ export interface CombineOptions {
   /**
    * How sensitive a setting is, by its dotted key (pass `dials.sensitivityFor`). A conflict then shows
    * a `SecretRef` for each secret value, also for one inside an object or a list, and never its text.
+   * It is asked for the key of every setting on the way; for one in a list, also without the index.
+   * A setting that is secret hides all it holds, and so does a value that is no plain data (a class
+   * instance, a `Map`): what is in it cannot be told. Keys are shown as they are.
    */
   sensitivityFor?: (key: SettingKey) => Sensitivity;
 }
@@ -74,13 +77,14 @@ export interface CombineConflict {
   sources: readonly [string, string];
   /** Why they disagree. */
   reason: 'different' | 'order';
-  /** Present when `a` or `b` shows a `SecretRef` in place of a secret (`CombineOptions.sensitivityFor`). */
+  /** Present when `a` or `b` shows a `SecretRef` in place of a secret (`CombineOptions.sensitivityFor`): keep it with them. */
   masked?: true;
 }
 
 /**
  * The real values behind a masked conflict. Kept outside the conflict, so nothing that prints, stores
- * or sends one carries the secret: only this very object, in this process, can still be settled by a side.
+ * or sends one carries the secret: only the very object `combine` returned can still be settled by a
+ * side, by the `resolveConflicts` loaded with it (not a copy, a proxy, or another build of this module).
  */
 const unmasked = new WeakMap<CombineConflict, { a: SettingValue; b: SettingValue }>();
 
@@ -147,21 +151,30 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   const conflict = (path: string[], va: SettingValue, vb: SettingValue, reason: CombineConflict['reason'] = 'different'): void => {
     const real = { a: deepClone(va), b: deepClone(vb) };
     const above = path.slice(0, -1).some((_, i) => isSecret(path.slice(0, i + 1)));
-    const shown = { a: shownAt(path, real.a, above), b: shownAt(path, real.b, above) };
-    const masked = shown.a !== real.a || shown.b !== real.b;
+    const shown = { a: shownAt(path, path, real.a, above), b: shownAt(path, path, real.b, above) };
+    const masked = !Object.is(shown.a, real.a) || !Object.is(shown.b, real.b);
     const c: CombineConflict = { path, key: pathKey(path), ...shown, sources, reason, ...(masked ? { masked } : {}) };
     if (masked) unmasked.set(c, real);
     conflicts.push(c);
   };
 
   const isSecret = (path: readonly string[]): boolean => options.sensitivityFor?.(pathKey(path)) === 'secret';
-  /** `v` with a `SecretRef` in place of every secret in it; `v` itself when it holds none. */
-  const shownAt = (path: readonly string[], v: SettingValue, secret = false): SettingValue => {
-    if (!options.sensitivityFor || isSecretRef(v)) return v;
-    if (secret || isSecret(path)) return makeSecretRef(pathKey(path), isMeaningfullySet(v));
-    if (!Array.isArray(v) && !isPlainObject(v)) return v;
-    const items = Object.entries(v).map(([k, item]) => [k, item, shownAt([...path, k], item)] as const);
-    if (items.every(([, item, shown]) => item === shown)) return v;
+  /** `v` with a `SecretRef` in place of every secret in it; `v` itself when it holds none. `named` is `path` without list indices. */
+  const shownAt = (path: readonly string[], named: readonly string[], v: SettingValue, secret = false): SettingValue => {
+    if (!options.sensitivityFor) return v;
+    if (isSecretRef(v)) {
+      const ref = makeSecretRef(v.key, v.isSet === true); // whatever else it carries is not shown
+      return deepEqual(ref, v) ? v : ref;
+    }
+    const list = Array.isArray(v);
+    const opaque = typeof v === 'object' && v !== null && !list && !isPlainObject(v) && !(v instanceof Date);
+    if (secret || opaque || isSecret(path) || (named !== path && isSecret(named))) return makeSecretRef(pathKey(path), isMeaningfullySet(v));
+    if (!list && !isPlainObject(v)) return v;
+    const items = Object.entries(v).map(([k, item]) => {
+      const at = [...path, k];
+      return [k, item, shownAt(at, list ? named : named === path ? at : [...named, k], item)] as const;
+    });
+    if (items.every(([, item, shown]) => Object.is(item, shown))) return v;
     const out: Record<string, unknown> | unknown[] = Array.isArray(v) ? [] : {};
     for (const [k, , shown] of items) setOwn(out as Record<string, unknown>, k, shown);
     return out;
@@ -232,15 +245,27 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   return { value: mapping([], a, b), conflicts };
 }
 
+/** Every `SecretRef` in plain data. */
+function refsIn(v: unknown): unknown[] {
+  if (isSecretRef(v)) return [v];
+  return Array.isArray(v) || isPlainObject(v) ? Object.values(v).flatMap(refsIn) : [];
+}
+
 function pick(c: CombineConflict, choice: Exclude<ConflictChoice, undefined> | string): SettingValue {
   const side = choice === 'a' || choice === c.sources[0] ? 'a' : choice === 'b' || choice === c.sources[1] ? 'b' : undefined;
   if (side) {
     if (!c.masked) return c[side];
     const real = unmasked.get(c);
-    if (!real) throw new TypeError(`resolveConflicts: '${c.key}' is a copy of a conflict with a masked secret, which does not carry the value: settle the conflict combine() returned, or answer { value }`);
+    if (!real) throw new TypeError(`resolveConflicts: '${c.key}' has a masked secret, and this is not the conflict object combine() returned (it is a copy, a proxy, or from another build of the module), so the value is not known here: settle that object, or answer { value }`);
     return real[side];
   }
-  if (typeof choice === 'object' && choice !== null && own(choice as unknown as Record<string, unknown>, 'value')) return choice.value;
+  if (typeof choice === 'object' && choice !== null && own(choice as unknown as Record<string, unknown>, 'value')) {
+    const real = unmasked.get(c);
+    if (c.masked && refsIn(choice.value).some((ref) => ![...refsIn(real?.a), ...refsIn(real?.b)].some((kept) => deepEqual(kept, ref)))) {
+      throw new TypeError(`resolveConflicts: the value given for '${c.key}' holds the SecretRef shown in place of a secret, which would overwrite the secret: answer 'a' or 'b', or a real value`);
+    }
+    return choice.value;
+  }
   throw new TypeError(`resolveConflicts: unknown choice for '${c.key}': expected 'a', 'b', a source name (${c.sources.join(', ')}) or { value }`);
 }
 
