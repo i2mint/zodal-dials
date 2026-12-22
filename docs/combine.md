@@ -60,10 +60,37 @@ resolveConflicts(both, { apiKey: 'a' }).value.apiKey; // the first side's real k
 - `value` is the data to apply, not to show. A secret both sides agree on, or that only one side has, is in it as given (`maskSecrets` makes a version to show).
 - Whether two secrets differ is still told: that is what the conflict is.
 
+## Showing the conflicts
+
+`@zodal/dials-ui` turns a result into what a screen shows. It is plain data in and out: keep the choices wherever the app keeps state.
+
+```ts
+import { applyConflicts, describeSettings, takeSide, toConflictList } from '@zodal/dials-ui';
+
+const both = combine(mine, shared, { sources: ['mine', 'shared'], sensitivityFor: dials.sensitivityFor });
+let choices = {}; // the app's state
+let list = toConflictList(both, choices, { fields: describeSettings(dials) });
+
+list.groups; // one per setting: { key, label, rows, state, open }
+list.rows[0]; // { id, label: 'Theme', a: { source: 'mine', text: 'Light' }, b: { source: 'shared', text: 'Dark' }, choice: undefined, … }
+
+choices = takeSide(choices, list.rows, 'a'); // everything from the first side; or one group's rows, or [row]
+choices = { ...choices, [list.rows[0].id]: { value: 'system' } }; // a value of its own
+list = toConflictList(both, choices, { fields: describeSettings(dials) });
+
+list.state; // { a: 'some', b: 'none' }: none / some / all of the rows take that side
+if (list.canApply) save(applyConflicts(both, choices));
+```
+
+- **An open conflict blocks Apply**: `canApply` is false, and `applyConflicts` throws, naming what is open.
+- **What cannot be chosen is known before the click**: a side has `refused` when it cannot be taken (a secret in a copy of the result), and a row has it when its answer is not taken. Such a row stays open.
+- Labels, units and option names come from `fields`; add `describeLeaves(schema, { prefix })` for the settings inside an object. `format` replaces the text of a value.
+- Keep the result itself, not a copy, next to the choices: see [Secrets](#secrets).
+
 ## Views as overlays
 
 A saved view is a **sparse layer** over the collection's default view: it holds only what it changes, and is resolved at read time with provenance (`resolve([{ scope: 'default', … }, { scope: 'view', … }])`). To bring two such views together, `combine` them first (a conflict is a key both change differently), settle, and use the result as the one view layer. The test `the view-overlay use case` in `packages/dials-core/tests/combine.test.ts` runs exactly this.
 
 ## Not here yet
 
-The interactive conflict UI (the none/some/all tri-state of zodal-groups' bulk edits, conflicts blocking Apply) and ready-made strategies for filter expressions are the next slices; see the follow-up issue linked from zodal-dials#52.
+A renderer for the conflict list and ready-made strategies for filter expressions are the next slices: see i2mint/zodal-dials#57.

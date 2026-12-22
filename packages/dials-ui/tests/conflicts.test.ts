@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { combine, defineDials, makeSecretRef } from '@zodal/dials-core';
+import { applyConflicts, conflictId, describeLeaves, describeSettings, takeSide, toConflictList } from '../src/index.js';
+import type { ConflictChoices } from '../src/index.js';
+
+const Layout = z.object({ width: z.number().meta({ unit: 'px' }), side: z.enum(['l', 'r']).meta({ title: 'Side', enumLabels: { l: 'Left', r: 'Right' } }) });
+const dials = defineDials(
+  z.object({
+    theme: z.enum(['light', 'dark']).default('light').meta({ title: 'Theme', enumLabels: { light: 'Light', dark: 'Dark' } }),
+    layout: Layout.default({ width: 200, side: 'l' }).meta({ title: 'Layout' }),
+    apiKey: z.string().optional(),
+  }),
+);
+const fields = [...describeSettings(dials), ...describeLeaves(Layout, { prefix: 'layout' })];
+const mine = { theme: 'light', layout: { width: 200, side: 'l' }, apiKey: 'PLAIN-mine', same: 1 };
+const shared = { theme: 'dark', layout: { width: 320, side: 'r' }, apiKey: 'PLAIN-shared', same: 1 };
+const peers = () => combine(mine, shared, { sources: ['mine', 'shared'], sensitivityFor: dials.sensitivityFor });
+
+describe('toConflictList', () => {
+  it('has a row per conflict, named and written as the settings form does', () => {
+    const list = toConflictList(peers(), {}, { fields });
+    expect(list.rows.map((r) => [r.label, r.a.text, r.b.text])).toEqual([
+      ['Theme', 'Light', 'Dark'],
+      ['Layout › Width', '200px', '320px'],
+      ['Layout › Side', 'Left', 'Right'],
+      ['Api Key', makeSecretRef('apiKey', true).masked, makeSecretRef('apiKey', true).masked],
+    ]);
+    expect(list.rows[0]!.a.source).toBe('mine');
+    expect(list.groups.map((g) => [g.key, g.label, g.rows.length])).toEqual([['theme', 'Theme', 1], ['layout', 'Layout', 2], ['apiKey', 'Api Key', 1]]);
+    expect([list.open, list.canApply]).toEqual([4, false]);
+    expect(JSON.stringify(list)).not.toContain('PLAIN');
+  });
+
+  it('keeps none / some / all per side, for the list and for each group', () => {
+    const result = peers();
+    const [theme, width] = result.conflicts;
+    const list = toConflictList(result, { [conflictId(theme!)]: 'mine', [conflictId(width!)]: { value: 250 } }, { fields });
+    expect(list.state).toEqual({ a: 'some', b: 'none' });
+    expect(list.groups[0]!.state).toEqual({ a: 'all', b: 'none' });
+    expect(list.groups[1]!).toMatchObject({ state: { a: 'none', b: 'none' }, open: 1 });
+    expect(list.rows.map((r) => [r.choice, r.chosen])).toEqual([['a', 'Light'], ['value', '250px'], [undefined, undefined], [undefined, undefined]]);
+  });
+
+  it('nothing to settle is ready to apply', () => {
+    const result = combine({ x: 1 }, { x: 1 });
+    expect(toConflictList(result)).toEqual({ rows: [], groups: [], state: { a: 'none', b: 'none' }, open: 0, canApply: true });
+    expect(applyConflicts(result, {})).toEqual({ x: 1 });
+  });
+
+  it('leaves the row open, and says why, for an answer that applying would refuse', () => {
+    const result = peers();
+    const secret = result.conflicts[3]!;
+    for (const answer of ['theirs', { value: secret.a }]) {
+      const choices = { [conflictId(secret)]: answer };
+      const row = toConflictList(result, choices).rows[3]!;
+      expect(row.choice).toBeUndefined();
+      expect(row.refused).toMatch(/resolveConflicts/);
+      expect(() => applyConflicts(result, choices)).toThrow(/resolveConflicts/);
+    }
+  });
+
+  it('says before the click that a copied secret conflict cannot be settled by a side', () => {
+    const copy = structuredClone(peers());
+    const list = toConflictList(copy);
+    expect(list.rows.map((r) => r.a.refused !== undefined)).toEqual([false, false, false, true]);
+    const choices = takeSide({}, list.rows, 'a');
+    expect(toConflictList(copy, choices)).toMatchObject({ open: 1, canApply: false, state: { a: 'some' } });
+    const typed = { ...choices, [list.rows[3]!.id]: { value: 'a new key' } };
+    expect(applyConflicts(copy, typed)).toMatchObject({ apiKey: 'a new key', theme: 'light' });
+  });
+
+  it('tells apart two values that read the same, and shows one that is missing', () => {
+    const texts = (a: unknown, b: unknown, options = {}) => {
+      const row = toConflictList(combine({ v: a }, { v: b }), {}, options).rows[0]!;
+      return [row.a.text, row.b.text];
+    };
+    expect(texts(1, '1')).toEqual(['1', '"1"']);
+    expect(texts(undefined, null)).toEqual(['not set', 'null']);
+    expect(texts('', 'x')).toEqual(['""', 'x']);
+    expect(texts(['a'], { k: 1n })).toEqual(['["a"]', '{"k":"1n"}']);
+    const stepped = { fields: [{ ...fields[0]!, key: 'v', enumLabels: undefined, step: 0.1 }] };
+    expect(texts(0.11, 0.12, stepped)).toEqual(['0.11', '0.12']);
+    expect(texts(1, 2, { format: (v: unknown) => (v === 1 ? 'one' : undefined) })).toEqual(['one', '2']);
+  });
+
+  it('keeps apart keys with a dot, and a key named __proto__', () => {
+    const data = (v: number) => JSON.parse(`{"a.b": ${v}, "a": {"b": ${v}}, "__proto__": ${v}}`) as Record<string, unknown>;
+    const result = combine(data(1), data(2));
+    const list = toConflictList(result);
+    expect(new Set(list.rows.map((r) => r.id)).size).toBe(3);
+    const value = applyConflicts(result, { ...takeSide({}, list.rows, 'a'), [conflictId({ path: ['a', 'b'] })]: 'b' });
+    expect(Object.entries(value).sort()).toEqual([['__proto__', 1], ['a', { b: 2 }], ['a.b', 1]]);
+  });
+});
+
+describe('takeSide and applyConflicts', () => {
+  it('answers for a group or for everything, opens again, and changes no input', () => {
+    const result = peers();
+    const none: ConflictChoices = Object.freeze({});
+    const list = toConflictList(result, none, { fields });
+    const all = Object.freeze(takeSide(none, list.rows, 'a'));
+    const mixed = takeSide(all, list.groups[1]!.rows, 'b');
+    expect(toConflictList(result, all)).toMatchObject({ state: { a: 'all', b: 'none' }, canApply: true });
+    expect(applyConflicts(result, mixed)).toEqual({ theme: 'light', layout: { width: 320, side: 'r' }, apiKey: 'PLAIN-mine', same: 1 });
+    expect(toConflictList(result, takeSide(mixed, list.groups[1]!.rows, undefined)).open).toBe(2);
+  });
+
+  it('throws while a conflict is open, naming it, and ignores answers to anything else', () => {
+    const result = peers();
+    const choices = { ...takeSide({}, toConflictList(result).rows.slice(0, 3), 'b'), '["gone"]': 'a' };
+    expect(toConflictList(result, choices).open).toBe(1);
+    expect(() => applyConflicts(result, choices)).toThrow("still open: 'apiKey'");
+  });
+
+  it('canApply and applyConflicts always agree', () => {
+    const result = peers();
+    const answers = [undefined, 'a', 'shared', 'nobody', { value: 1 }, { value: undefined }, { value: result.conflicts[3]!.a }];
+    for (const x of answers) {
+      for (const y of answers) {
+        const choices = { ...takeSide({}, toConflictList(result).rows, 'a'), [conflictId(result.conflicts[0]!)]: x, [conflictId(result.conflicts[3]!)]: y };
+        let applied = true;
+        try {
+          applyConflicts(result, choices);
+        } catch {
+          applied = false;
+        }
+        expect(toConflictList(result, choices).canApply).toBe(applied);
+      }
+    }
+  });
+});
