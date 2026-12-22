@@ -340,6 +340,47 @@ describe('the search for a nested secret reaches every container and always ends
     expect(classifySensitivity('api', z.record(z.enum(['github']), github))).toBe(classifySensitivity('api', z.object({ github })));
   });
 
+  it('a record whose keys are a union names the keys of every option, and is open only through an option that is', () => {
+    const ends = [z.record, z.partialRecord] as const;
+    const [secretKeys, plainKeys, more] = [z.enum(['apiKey', 'host']), z.enum(['host', 'port']), z.literal('x')];
+    for (const record of ends) {
+      const box = (...keys: z.ZodType[]) => classifySensitivity('box', record(z.union(keys as [z.ZodType]) as never, z.string()));
+      expect(box(secretKeys, more)).toBe('secret');
+      expect(box(more, z.union([plainKeys, secretKeys]))).toBe('secret');
+      expect(box(secretKeys, z.string())).toBe('secret'); // named, next to any other key
+      expect(box(plainKeys, more)).toBe('public');
+      expect(box(plainKeys, z.string())).toBe('public');
+    }
+    // under named keys only, `key` is `github.key`; under any key at all it stays `api.key`
+    const github = z.object({ key: z.string() });
+    expect(classifySensitivity('api', z.partialRecord(z.union([z.enum(['github']), z.literal('gitlab')]), github))).toBe('public');
+    expect(classifySensitivity('api', z.partialRecord(z.union([z.enum(['github']), z.string()]), github))).toBe('secret');
+  });
+
+  it('an object getter that names a schema not made yet is secret, and still works once it is made', () => {
+    let later: z.ZodType | undefined;
+    const field = z.object({
+      get b() {
+        if (!later) throw new ReferenceError('not made yet');
+        return later;
+      },
+    });
+    expect(classifySensitivity('box', field)).toBe('secret');
+    expect(classifySensitivity('box', z.array(field).optional())).toBe('secret');
+    later = z.string();
+    expect(classifySensitivity('box', field)).toBe('public');
+    expect(field.parse({ b: 'v' })).toEqual({ b: 'v' });
+  });
+
+  it('a schema built afresh that branches ends, on the safe side, before it has been built out', () => {
+    let made = 0;
+    const branch = (depth: number): z.ZodType => z.lazy(() => (made++, depth === 0 ? z.string() : z.object({ l: branch(depth - 1), r: branch(depth - 1) })));
+    expect(classifySensitivity('tree', branch(40))).toBe('secret');
+    expect(made).toBeLessThan(25_000);
+    const wide = z.object(Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`f_${i}`, z.object({ v: z.string() })])));
+    expect(classifySensitivity('tree', wide)).toBe('public');
+  });
+
   it('a field that is no schema yet is secret, not a crash', () => {
     let later: z.ZodType | undefined;
     expect(classifySensitivity('box', z.lazy(() => z.object({ a: later as z.ZodType })))).toBe('secret');
