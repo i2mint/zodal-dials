@@ -9,15 +9,17 @@
  *   (never to the config store). The provider stores each secret value JSON-ENCODED (so an object/
  *   array-valued secret — which the container fail-safe classification produces — survives losslessly);
  *   use `revealSetting` to decode it back. On `load`, config values come back plus a MASKED
- *   `SecretRef` for every secret the backend holds — never plaintext.
+ *   `SecretRef` for every secret the backend holds — never plaintext. On `save`, a `SecretRef` means
+ *   "as it is": what was loaded can be saved back without the placeholder taking the secret's place. Any other `SecretRef` in a layer
+ *   given to `save` is an error.
  *
  * Cross-store `save` is best-effort, not atomic: secrets are written first, so a secret-write failure
  * aborts before the visible config part is committed. A read-only config store causes `save` to throw
  * (rather than silently drop) when there is a non-secret part to persist.
  */
 
-import { isUnset, makeSecretRef, splitBySensitivity } from '@zodal/dials-core';
-import type { Layer, LayerStore, LayerStoreCapabilities, SecretBackend, Sensitivity, SettingKey } from '@zodal/dials-core';
+import { isSecretRef, isUnset, makeSecretRef, splitBySensitivity } from '@zodal/dials-core';
+import type { Layer, LayerStore, LayerStoreCapabilities, SecretBackend, SecretRef, Sensitivity, SettingKey } from '@zodal/dials-core';
 
 /** An in-memory `SecretBackend` (reference implementation; dev/test). Holds string blobs in a Map. */
 export function createMemorySecretBackend(initial: Record<SettingKey, string> = {}): SecretBackend {
@@ -53,6 +55,25 @@ export async function revealSetting(secrets: SecretBackend, key: SettingKey): Pr
   }
 }
 
+/** Whether a value is, or holds somewhere inside, a `SecretRef`. */
+function holdsRef(value: unknown, seen = new Set<object>()): boolean {
+  if (isSecretRef(value)) return true;
+  if (typeof value !== 'object' || value === null || seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value).some((inner) => holdsRef(inner, seen));
+}
+
+const REF_FIELDS = ['_tag', 'key', 'isSet', 'masked'];
+
+/** Whether `value` is the backend's own ref for a key, with nothing merged into it. */
+function isRefOf(value: unknown, stored: SecretRef): boolean {
+  return (
+    isSecretRef(value) &&
+    value.key === stored.key &&
+    Object.keys(value).every((field) => REF_FIELDS.includes(field) || field in stored)
+  );
+}
+
 export interface SensitiveSettingsProviderOptions {
   /** The config `LayerStore` for non-secret values. */
   config: LayerStore;
@@ -82,13 +103,25 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       const layer: Layer = { ...(await config.load()) };
       // Overlay a MASKED SecretRef for every secret the backend holds (never plaintext).
       for (const key of await secrets.list()) {
+        // Not over a value the config store holds for a key that is no longer secret: saving back would lose it.
+        if (Object.hasOwn(layer, key) && sensitivityFor(key) !== 'secret') continue;
         layer[key] = await secrets.get(key);
       }
       return layer;
     },
 
     async save(layer: Layer): Promise<void> {
-      const { config: configPart, secrets: secretPart } = splitBySensitivity(layer, sensitivityFor);
+      // A SecretRef is what `load` put there for a stored secret: it holds no value to store. Any other
+      // one (moved, nested, or with a new value merged into it) would lose a secret: refuse the whole
+      // save before anything is written.
+      const given: Layer = {};
+      for (const [key, value] of Object.entries(layer)) {
+        if (!holdsRef(value)) given[key] = value;
+        else if (!isRefOf(value, await secrets.get(key))) {
+          throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef that is not the one load() gave for it: give the setting a new value, or leave the ref as loaded`);
+        }
+      }
+      const { config: configPart, secrets: secretPart } = splitBySensitivity(given, sensitivityFor);
       const hasConfigPart = Object.keys(configPart).length > 0;
       if (hasConfigPart && !config.save) {
         throw new Error('@zodal/dials-store-secret: the config store is read-only; cannot persist non-secret settings');
