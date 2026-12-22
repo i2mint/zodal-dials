@@ -134,13 +134,13 @@ const MAX_NESTING = 500;
 /** Different schemas looked at before calling the setting secret (one that builds itself afresh and branches has too many to visit). */
 const MAX_SCHEMAS = 20_000;
 
-/** The keys a record's key schema names (an enum's or a literal's values, in any option of a union), and whether it takes others too. */
-function recordKeys(keyType: z.ZodType): { names: string[]; open: boolean } {
+/** The keys a record's key schema names (an enum's or a literal's values, in any option of a union), and whether it takes others too; `undefined` when there is no end to them. */
+function recordKeys(keyType: z.ZodType): { names: string[]; open: boolean } | undefined {
   const names = new Set<string>();
   let open = false;
   const options = new Set<z.ZodType>([keyType]);
   for (const option of options) {
-    if (options.size > MAX_SCHEMAS) return { names: [...names], open: true }; // the search meets the same keys, and ends there
+    if (options.size > MAX_SCHEMAS || names.size > MAX_SCHEMAS) return undefined;
     const layers = metaLayers(option) ?? [];
     const fixed = layers.map(valuesOf).find((values) => values !== undefined);
     const nested = layers.flatMap((layer) => (defOf(layer).type === 'union' ? (defOf(layer).options as unknown[]) : [])).filter(isSchema);
@@ -176,6 +176,7 @@ function fieldsOf(object: z.ZodObject<z.ZodRawShape>): [string | undefined, unkn
 function childrenOf(container: z.ZodType): [string | undefined, unknown][] {
   const def = defOf(container);
   const keys = def.type === 'record' && isSchema(def.keyType) ? recordKeys(def.keyType) : { names: [], open: true };
+  if (!keys) return [[undefined, undefined]]; // not to be read
   const named = container instanceof z.ZodObject ? fieldsOf(container as z.ZodObject<z.ZodRawShape>) : keys.names.map((key): [string, unknown] => [key, def.valueType]);
   const unnamed = [def.element, def.keyType, keys.open ? def.valueType : undefined, def.items, def.rest, def.options, def.left, def.right, def.catchall, def.parts].flat().filter(isSchema);
   return [...named, ...unnamed.map((child): [undefined, unknown] => [undefined, child])];

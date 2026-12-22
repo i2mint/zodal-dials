@@ -375,6 +375,15 @@ describe('the search for a nested secret reaches every container and always ends
   it('a record whose union of keys is built afresh at every turn ends, on the safe side', () => {
     const keys = (): z.ZodType => z.lazy(() => z.union([z.enum(['a']), keys()]));
     expect(classifySensitivity('box', z.record(keys() as never, z.string()))).toBe('secret');
+    // one record in another, each with such keys: the first that is met settles it
+    const nested = (depth: number): z.ZodType => z.record(keys() as never, depth === 0 ? z.string() : nested(depth - 1));
+    expect(classifySensitivity('box', nested(30))).toBe('secret');
+    const endless = (): z.ZodType => z.record(keys() as never, z.lazy(endless));
+    expect(classifySensitivity('box', endless())).toBe('secret');
+    // and one that brings a thousand new names at every turn
+    let turn = 0;
+    const naming = (): z.ZodType => z.lazy(() => z.union([z.enum(Array.from({ length: 1000 }, (_, i) => `n${turn}_${i}`) as [string]), (turn++, naming())]));
+    expect(classifySensitivity('box', z.record(naming() as never, z.string()))).toBe('secret');
   }, 20_000);
 
   it('a schema built afresh that branches ends, on the safe side, before it has been built out', () => {
