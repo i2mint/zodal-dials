@@ -26,6 +26,8 @@ export { resolve } from './cascade.js';
 export type { ResolveOptions } from './cascade.js';
 export { mergeValues } from './merge.js';
 export { combine, resolveConflicts, combineStrategyFrom, pathKey } from './combine.js';
+export { concealSecrets } from './conceal.js';
+export type { ConcealOptions } from './conceal.js';
 export type { CombineMode, CombineStrategy, CombineAnswer, CombineOptions, CombineConflict, CombineResult, ConflictChoice } from './combine.js';
 export {
   applyMergePatch,

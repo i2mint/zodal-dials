@@ -30,7 +30,7 @@ export interface ConflictSideView {
   source: string;
   /**
    * Its value, as text. A secret reads as its mask: one `combine` masked (`sensitivityFor`), and one
-   * whose field config is secret. Without either it is not known to be one.
+   * at, above or below which `fields` has a secret setting, by its key. Without either it is not known to be one.
    */
   text: string;
   /** Why this side cannot be taken, if it cannot. Written for a developer. */
@@ -133,8 +133,9 @@ function toRow(conflict: CombineConflict, answer: ConflictChoice, options: Confl
   const refused = answer === undefined ? undefined : refusalOf(conflict, answer);
   const typed = typeof answer === 'object' && refused === undefined;
   const values = [shown.a, shown.b];
-  // Which part of a masked conflict is secret is not known here: a value typed for it is hidden whole.
-  if (typed) values.push(conflict.masked ? concealSecrets(answer.value, () => 'secret', { path }) : conceal(answer.value));
+  // A `SecretRef` on a side says that a secret goes here, not which part of an object is one: a value typed for it is hidden whole.
+  const secretHere = conflict.masked || isSecretRef(conflict.a) || isSecretRef(conflict.b);
+  if (typed) values.push(secretHere ? concealSecrets(answer.value, () => 'secret', { path }) : conceal(answer.value));
   const [aText, bText, typedText] = textsOf(values, shown, fieldAt(path, options.fields), options);
 
   const side = (name: ConflictSide, source: string, text: string): ConflictSideView => {
@@ -200,7 +201,7 @@ function textsOf(values: readonly SettingValue[], conflict: CombineConflict, fie
   return read.map(({ text, full }) => (alike ? (full ?? text) : text));
 }
 
-/** A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`), and a `SecretRef` as its mask. Never throws. */
+/** A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`), and a `SecretRef` as its mask. */
 function inFull(value: unknown, inside: readonly unknown[] = []): string {
   if (typeof value === 'string') return JSON.stringify(value);
   if (typeof value === 'bigint') return `${value}n`;

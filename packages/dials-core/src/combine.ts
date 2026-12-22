@@ -159,7 +159,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
 
   const standIns: SecretRef[] = []; // one list for all the conflicts: a ref shown in one is no value for another
   const shownAt = (path: readonly string[], v: SettingValue): SettingValue =>
-    options.sensitivityFor ? concealSecrets(v, options.sensitivityFor, { path, onStandIn: (ref) => void standIns.push(ref) }) : v;
+    options.sensitivityFor ? concealSecrets(v, (key) => options.sensitivityFor!(key), { path, onStandIn: (ref) => void standIns.push(ref) }) : v;
 
   /** The combined value at `path`, or `ABSENT` when nothing is to be kept there (a conflict, or an intersection with no overlap). */
   const ABSENT = Symbol('absent');

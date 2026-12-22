@@ -88,6 +88,12 @@ describe('toConflictList', () => {
     expect(JSON.stringify(seen)).not.toContain('PLAIN');
   });
 
+  it('hides a value typed where both sides are a SecretRef already', () => {
+    const refs = combine({ apiKey: makeSecretRef('apiKey', true) }, { apiKey: makeSecretRef('apiKey', false) }, { strategyFor: () => 'conflict', sensitivityFor: dials.sensitivityFor });
+    expect(refs.conflicts[0]!.masked).toBeUndefined();
+    expect(toConflictList(refs, { '["apiKey"]': { value: 'PLAIN' } }).rows[0]!.chosen).toBe(makeSecretRef('apiKey', true).masked);
+  });
+
   it('masks what the field configs call secret also when combine was not told', () => {
     const list = toConflictList(combine(mine, shared), {}, { fields });
     expect(list.rows.find((r) => r.id === '["apiKey"]')).toMatchObject({ a: { text: makeSecretRef('apiKey', true).masked }, b: { text: makeSecretRef('apiKey', true).masked } });
