@@ -350,8 +350,8 @@ function childrenOf(container: z.ZodType, search: Search): [string | undefined, 
   return [...named, ...unnamed.map((child): [undefined, unknown] => [undefined, child])];
 }
 
-/** The last word of a dotted path. */
-const lastWord = (path: string): string => normalizeKey(path).trim().split(' ').pop()!;
+/** The last word of a dotted path. Any white space ends a word: `trim()` takes a tab off later, so a split on spaces alone would let `\tapi` begin a secret name unseen. */
+const lastWord = (path: string): string => normalizeKey(path).trim().split(/\s+/).pop()!;
 
 /**
  * Whether a (possibly nested) schema holds a secret: a declared one, or, with `byName`, a field with

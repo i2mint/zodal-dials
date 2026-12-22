@@ -64,6 +64,13 @@ describe('a schema met under many names', () => {
     }
     expect(classifySensitivity('k', z.object(many))).toBe('public');
   });
+
+  it('takes a word after any white space for one', () => {
+    const t = z.object({ '': z.object({ key: z.string() }) });
+    for (const space of ['\t', '\n', '\u00a0']) {
+      expect(classifySensitivity('k', z.object({ [`x ${space}api`]: t, other: t }))).toBe('secret');
+    }
+  });
 });
 
 describe('one bound for the whole search', () => {
@@ -82,7 +89,7 @@ describe('one bound for the whole search', () => {
   it(
     'counts the names a union repeats',
     () => {
-      // 2,000 options of 1,000 names each: two million names gone through, under the bound on schemas.
+      // 2,000 options of 1,000 names each: millions of names gone through, under the bound on schemas.
       const shared = z.enum(names(1000));
       const key = z.union(Array.from({ length: 2000 }, () => z.union([shared, shared])) as [z.ZodType, z.ZodType]);
       expect(classifySensitivity('k', z.record(key as z.ZodString, z.string()))).toBe('secret');
@@ -93,7 +100,7 @@ describe('one bound for the whole search', () => {
   it(
     'reads the names of a key schema once for every map that uses it',
     () => {
-      // Read once, this key schema costs 40,000; read for each of the 50 maps, twice the bound.
+      // Read once, this key schema costs under a fifth of the bound; read for each of the 50 maps, far over it.
       const shared = z.enum(names(100));
       const key = z.union(Array.from({ length: 400 }, () => z.union([shared, shared])) as [z.ZodType, z.ZodType]);
       const schema = z.object(Object.fromEntries(names(50, 'field').map((field) => [field, z.map(key, z.string())])));
