@@ -43,7 +43,22 @@ settled.conflicts; // [] once everything is settled; a result with conflicts lef
 
 An intersection of two sets with nothing in common is `[]`, a real value ("none"), where two objects with nothing in common are left out. `resolveConflicts` takes `'a'`, `'b'`, a source name, or `{ value }` and throws on anything else; a record of choices is keyed by the dotted key and refuses a result where two conflicts share one (use a function and `conflict.path`).
 
-**Secrets:** conflicts carry the values as they are, to be shown. Pass layers with secrets already redacted to `SecretRef` (a stored layer is). The conflict-UI slice should take an `isSecret` option that masks `a` and `b`.
+## Secrets
+
+A conflict is made to be shown, so its `a` and `b` are the values as they are. Pass `sensitivityFor` to show a `SecretRef` in place of each secret:
+
+```ts
+const both = combine(mine, shared, { sensitivityFor: dials.sensitivityFor });
+both.conflicts[0]; // { key: 'apiKey', a: { _tag: 'SecretRef', isSet: true, … }, b: { … }, masked: true, … }
+resolveConflicts(both, { apiKey: 'a' }).value.apiKey; // the first side's real key
+```
+
+- A masked conflict does not carry the secret: logging, storing or sending it gives the `SecretRef` only. The real values stay in the process that called `combine`, for the very conflict objects it returned.
+- Choosing a side on a copy or a proxy of one (a state library's draft, say) throws, and so does `{ value }` with the `SecretRef` that was shown: neither writes a `SecretRef` over a real secret. A `SecretRef` with the same `key` and `isSet` counts as the one shown, so to put a newly stored secret there, give the ref a key of its own. Keep the `masked` field with the values: a copy without it is an ordinary conflict. Editing a masked conflict's `a` or `b` changes only what is shown.
+- `dials.sensitivityFor` judges a whole top-level setting: an object with one secret field is secret, so every conflict in it shows two `SecretRef`s, its public fields included. To hide only the secret part, pass your own function, which is asked for each dotted key (`llm`, `llm.model`, `llm.apiKey`; where a key is a number, as in a list, also `servers.apiKey`, without it).
+- A value that is no plain data (a class instance, a `Map`; not a `Date`) is hidden whole. Keys are not hidden: do not use a secret as the key of a record.
+- `value` is the data to apply, not to show. A secret both sides agree on, or that only one side has, is in it as given (`maskSecrets` makes a version to show).
+- Whether two secrets differ is still told: that is what the conflict is.
 
 ## Views as overlays
 
