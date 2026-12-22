@@ -12,13 +12,19 @@ import type { MergeStrategy, Sensitivity } from './model.js';
 import { normalizeKey, secretByName } from './names.js';
 
 /** Get the field map of a Zod object schema. Prefers `_zod.def.shape` (the workspace Zod-v4 rule),
- *  falling back to the public `.shape`. */
+ *  falling back to the public `.shape`. Zod copies an object on the first read of its shape and keeps
+ *  the copy, so while a field is not there yet (a getter that answers `undefined`) the read is undone:
+ *  the next one asks the object again. */
 export function getObjectShape(schema: z.ZodObject<z.ZodRawShape>): Record<string, z.ZodType> {
   const anySchema = schema as unknown as {
     shape?: Record<string, z.ZodType>;
     _zod?: { def?: { shape?: Record<string, z.ZodType> } };
   };
-  return anySchema._zod?.def?.shape ?? anySchema.shape ?? {};
+  const def = anySchema._zod?.def;
+  const unread = def && Object.getOwnPropertyDescriptor(def, 'shape');
+  const shape = def?.shape;
+  if (shape && unread?.get && !Object.values(shape).every(isSchema)) Object.defineProperty(def, 'shape', unread);
+  return shape ?? anySchema.shape ?? {};
 }
 
 /** Read a field's `.meta()` metadata, unwrapping wrappers so metadata on the inner schema is found. */
@@ -134,6 +140,15 @@ const MAX_NESTING = 500;
 /** Different schemas looked at before calling the setting secret (one that builds itself afresh and branches has too many to visit). */
 const MAX_SCHEMAS = 20_000;
 
+/**
+ * What one search may do before calling the setting secret, in schemas read and names handled. The
+ * bounds above are per chain, per schema and per key schema: a schema met under many names, or keys
+ * built afresh at every record, need one that covers the whole search.
+ */
+const MAX_WORK = 1_000_000;
+/** What reading one key schema takes of it: a schema built for the occasion stays in memory, far larger than a name. */
+const SCHEMA_WORK = 20;
+
 /** What a key can be besides the names found: nothing, any text, or what a function makes of fixed names (not known without running it). */
 type OtherKeys = 'none' | 'any' | 'computed';
 interface KeyNames {
@@ -150,24 +165,47 @@ const rewrites = (def: Record<string, unknown>): boolean =>
   def.type === 'transform' ||
   ((def.checks ?? []) as { _zod?: { def?: { check?: string; type?: string } } }[]).some(({ _zod }) => _zod?.def?.check === 'overwrite' || (_zod?.def?.check === 'custom' && _zod.def.type !== 'custom'));
 
+/** One search of a setting's schema: the work it has left, and the key schemas it has read. */
+interface Search {
+  work: number;
+  keys: Map<z.ZodType, ReturnType<typeof readKeyNames>>;
+}
+
+/** Take `work` from what the search has left; `false` once it is all spent. */
+const spend = (search: Search, work: number): boolean => (search.work -= work) >= 0;
+
+/** {@link readKeyNames}, read once per search however many records and maps share the key schema. */
+function keyNames(keyType: z.ZodType, search: Search): ReturnType<typeof readKeyNames> {
+  if (!search.keys.has(keyType)) search.keys.set(keyType, readKeyNames(keyType, search));
+  return search.keys.get(keyType);
+}
+
 /**
  * The names the key schema of a record or a map allows, as written in the data or as parsed, or
  * `undefined` when there is no end to them. A schema that cannot be read counts as free text here:
  * the search looks at the key schema too, and calls it secret. `listed`: the names are written out in
  * the schema (enums, literals, unions of them), not put together from its parts.
  */
-function keyNames(keyType: z.ZodType): (KeyNames & { listed: boolean }) | undefined {
+function readKeyNames(keyType: z.ZodType, search: Search): (KeyNames & { listed: boolean }) | undefined {
   const done = new Map<z.ZodType, Partial<Record<OtherKeys, KeyNames>>>();
   let counted = 0; // schemas, and the names their definitions fix
   let endless = false;
   let listed = true;
 
-  /** The keys `schema` lets through when `given` is what may reach it, besides names already counted. */
+  /** The keys `schema` lets through when `given` is what may reach it, paid for: whoever asked goes through them. */
   const visit = (schema: unknown, given: OtherKeys, depth: number): KeyNames => {
+    const found = read(schema, given, depth);
+    if (spend(search, found.names.size + 1)) return found;
+    endless = true;
+    return { names: new Set(), others: 'computed' };
+  };
+
+  /** {@link visit}, besides names already counted. */
+  const read = (schema: unknown, given: OtherKeys, depth: number): KeyNames => {
     if (!isSchema(schema)) return { names: new Set(), others: given };
     const known = done.get(schema) ?? {};
     if (known[given]) return known[given];
-    if (endless || depth > MAX_NESTING || ++counted > MAX_SCHEMAS) {
+    if (endless || depth > MAX_NESTING || ++counted > MAX_SCHEMAS || !spend(search, SCHEMA_WORK)) {
       endless = true;
       return { names: new Set(), others: 'computed' };
     }
@@ -175,11 +213,11 @@ function keyNames(keyType: z.ZodType): (KeyNames & { listed: boolean }) | undefi
     known[given] = { names: new Set(), others: 'computed' }; // for a schema met again inside itself
     const def = defOf(schema);
     if (COMPOSED.has(String(def.type))) listed = false;
-    const read = readKeys(schema, given, (inner, from = given) => visit(inner, from, depth + 1));
-    if (!read || read.names.size > MAX_SCHEMAS) endless = true;
-    if (!read) return known[given];
-    if (def.entries || def.values) counted += read.names.size;
-    const found = rewrites(def) ? rewritten(read) : read;
+    const keys = readKeys(schema, given, (inner, from = given) => visit(inner, from, depth + 1), search);
+    if (!keys || keys.names.size > MAX_SCHEMAS) endless = true;
+    if (!keys) return known[given];
+    if (def.entries || def.values) counted += keys.names.size;
+    const found = rewrites(def) ? rewritten(keys) : keys;
     return (known[given] = found);
   };
 
@@ -190,8 +228,8 @@ function keyNames(keyType: z.ZodType): (KeyNames & { listed: boolean }) | undefi
 /** Key schemas whose names are put together, or belong to a part of the key only (a map's key can be a list or an object). */
 const COMPOSED = new Set(['intersection', 'template_literal', 'boolean', 'success', 'void', 'nan', 'object', 'record', 'map', 'array', 'tuple', 'set']);
 
-/** One step of {@link keyNames} (`undefined`: too many to list); `visit` reads an inner schema, given the same unless told otherwise. */
-function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, given?: OtherKeys) => KeyNames): KeyNames | undefined {
+/** One step of {@link readKeyNames} (`undefined`: too many to list); `visit` reads an inner schema, given the same unless told otherwise. */
+function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, given?: OtherKeys) => KeyNames, search: Search): KeyNames | undefined {
   const def = defOf(schema);
   switch (def.type) {
     case 'union': {
@@ -211,7 +249,7 @@ function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, g
       return { names: new Set([...names, ...after.names]), others: moreOthers(after.others, fromNames.others) };
     }
     case 'template_literal':
-      return templateKeys(def.parts as unknown[], given, visit);
+      return templateKeys(def.parts as unknown[], given, visit, search);
     case 'transform':
       return { names: new Set(), others: given };
     case 'boolean': // from here on, only a map has such keys
@@ -256,7 +294,7 @@ function withFallback(def: Record<string, unknown>, inner: KeyNames): KeyNames {
 }
 
 /** Every text a template of fixed parts can be, or `undefined` when they are too many. A part that is free text is left out of it: `token_${string}` is judged as `token_`. */
-function templateKeys(parts: unknown[], given: OtherKeys, visit: (part: unknown, given: OtherKeys) => KeyNames): KeyNames | undefined {
+function templateKeys(parts: unknown[], given: OtherKeys, visit: (part: unknown, given: OtherKeys) => KeyNames, search: Search): KeyNames | undefined {
   let texts = new Set(['']);
   let fixed = true;
   for (const part of parts) {
@@ -268,7 +306,7 @@ function templateKeys(parts: unknown[], given: OtherKeys, visit: (part: unknown,
       own = [...new Set([...names, ...(empty ? [''] : [])])];
       if (others !== 'none') fixed = false;
     }
-    if (texts.size * own.length > MAX_SCHEMAS) return undefined;
+    if (texts.size * own.length > MAX_SCHEMAS || !spend(search, texts.size * own.length)) return undefined;
     texts = new Set([...texts].flatMap((text) => own.map((end) => text + end)));
   }
   return { names: texts, others: fixed ? 'none' : given };
@@ -299,9 +337,9 @@ function fieldsOf(object: z.ZodObject<z.ZodRawShape>): [string | undefined, unkn
 const UNTOLD_KEY = 'secret';
 
 /** What a container holds: `[key, schema]` for an object's fields and the named keys of a record or a map, `[undefined, schema]` for the rest (elements, values, tuple items, options, both sides of an intersection, a catchall, a template's parts). */
-function childrenOf(container: z.ZodType): [string | undefined, unknown][] {
+function childrenOf(container: z.ZodType, search: Search): [string | undefined, unknown][] {
   const def = defOf(container);
-  const keys = isSchema(def.keyType) ? keyNames(def.keyType) : { names: [], others: 'any' as const, listed: false };
+  const keys = isSchema(def.keyType) ? keyNames(def.keyType, search) : { names: [], others: 'any' as const, listed: false };
   if (!keys) return [[undefined, undefined]]; // not to be read
   const names = [...keys.names, ...(keys.others === 'computed' ? [UNTOLD_KEY] : [])];
   const named = container instanceof z.ZodObject ? fieldsOf(container as z.ZodObject<z.ZodRawShape>) : names.map((key): [string, unknown] => [key, def.valueType]);
@@ -327,6 +365,7 @@ function containsSecret(field: z.ZodType, path: string, byName: boolean): boolea
   // that refers to itself under many names is not a deep one.
   const stack: { node: unknown; at: string; byName: boolean; nesting: number }[] = [{ node: field, at: path, byName, nesting: 0 }];
   const seen = new Map<z.ZodType, Set<string>>();
+  const search: Search = { work: MAX_WORK, keys: new Map() };
   for (let next = stack.pop(); next; next = stack.pop()) {
     const { node, at, nesting } = next;
     if (!isSchema(node) || nesting > MAX_NESTING || seen.size > MAX_SCHEMAS) return true;
@@ -338,7 +377,10 @@ function containsSecret(field: z.ZodType, path: string, byName: boolean): boolea
       const met = seen.get(layer) ?? new Set();
       if (met.has(as)) continue;
       seen.set(layer, met.add(as));
-      for (const [key, child] of childrenOf(layer)) stack.push({ node: child, at: key === undefined ? at : `${lastWord(at)}.${key}`, byName: judged, nesting: nesting + (met.size === 1 ? 1 : 0) });
+      const children = childrenOf(layer, search);
+      if (!spend(search, children.length)) return true;
+      const above = lastWord(at);
+      for (const [key, child] of children) stack.push({ node: child, at: key === undefined ? at : `${above}.${key}`, byName: judged, nesting: nesting + (met.size === 1 ? 1 : 0) });
     }
   }
   return false;
