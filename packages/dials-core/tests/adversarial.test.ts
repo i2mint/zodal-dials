@@ -357,6 +357,94 @@ describe('the search for a nested secret reaches every container and always ends
     expect(classifySensitivity('api', z.partialRecord(z.union([z.enum(['github']), z.string()]), github))).toBe('secret');
   });
 
+  describe('every form of key schema that can be a secret name is judged by it (#64)', () => {
+    const [secretKeys, plainKeys] = [z.enum(['apiKey', 'host']), z.enum(['host', 'port'])];
+    const toSecret = (): string => 'apiKey';
+    const forms: Array<[string, z.ZodType, 'secret' | 'public']> = [
+      ['an enum', secretKeys, 'secret'],
+      ['a plain enum', plainKeys, 'public'],
+      ['any text', z.string(), 'public'],
+      ['any text, changed', z.string().trim().transform((v) => v.toLowerCase()), 'public'],
+      ['a one-part template', z.templateLiteral([secretKeys]), 'secret'],
+      ['a plain one-part template', z.templateLiteral([plainKeys]), 'public'],
+      ['a name put together by a template', z.templateLiteral(['api', z.enum(['Key', 'Host'])]), 'secret'],
+      ['a plain name put together by a template', z.templateLiteral(['api', z.enum(['Url', 'Host'])]), 'public'],
+      ['a template with free text at the end', z.templateLiteral(['token_', z.string()]), 'secret'],
+      ['a template with free text at the start', z.templateLiteral([z.number(), '_password']), 'secret'],
+      ['a template with a part that may be left out', z.templateLiteral(['api', z.literal('X').optional(), 'Key']), 'secret'],
+      ['an intersection of enums', z.intersection(secretKeys, z.enum(['apiKey', 'port'])), 'secret'],
+      ['an intersection with free text', z.intersection(z.string(), secretKeys), 'secret'],
+      ['an intersection that leaves the secret name out', z.intersection(secretKeys, plainKeys), 'public'],
+      ['an intersection of unions', z.intersection(z.union([plainKeys, z.literal('token')]), z.union([z.literal('token'), z.literal('x')])), 'secret'],
+      ['fixed names changed by a function', z.enum(['k']).transform(toSecret), 'secret'],
+      ['fixed names changed by a check', z.enum(['k']).overwrite(toSecret as never), 'secret'],
+      ['fixed names changed by a custom check', z.enum(['k']).check((ctx) => void (ctx.value = 'apiKey' as never)), 'secret'],
+      ['fixed names with a refinement', z.enum(['k']).refine(() => true), 'public'],
+      ['fixed names next to free text, changed', z.union([z.enum(['k']), z.string()]).transform(toSecret), 'secret'],
+      ['fixed names changed one step later', z.enum(['k']).pipe(z.string()).transform(toSecret), 'secret'],
+      ['fixed names changed by one option', z.enum(['k']).pipe(z.union([z.literal('k'), z.transform(toSecret)]) as never), 'secret'],
+      ['a codec that names a secret', z.codec(z.string(), secretKeys, { decode: toSecret as never, encode: (v) => v }), 'secret'],
+      ['a codec from fixed names to text', z.codec(z.enum(['k']), z.string(), { decode: toSecret, encode: () => 'k' as const }), 'secret'],
+      ['a codec between plain names', z.codec(z.enum(['k']), plainKeys, { decode: () => 'host' as const, encode: () => 'k' as const }), 'public'],
+      ['free text made into fixed names', z.preprocess((v) => String(v).trim(), plainKeys), 'public'],
+      ['free text made into fixed names, one secret', z.preprocess((v) => String(v).trim(), secretKeys), 'secret'],
+      ['a fallback', plainKeys.catch('apiKey' as never), 'secret'],
+      ['a fallback made from what it caught', plainKeys.catch((ctx) => (ctx.value === 'x' ? 'apiKey' : 'host') as never), 'secret'],
+      ['a plain fallback', plainKeys.catch('host'), 'public'],
+      ['a lazy one', z.lazy(() => z.templateLiteral([secretKeys])), 'secret'],
+    ];
+    it.each(forms)('%s', (_label, key, expected) => {
+      expect(classifySensitivity('box', z.record(key as never, z.string()))).toBe(expected);
+      expect(classifySensitivity('box', z.partialRecord(key as never, z.string()))).toBe(expected);
+      expect(classifySensitivity('box', z.map(key, z.string()))).toBe(expected);
+      expect(classifySensitivity('box', z.object({ in: z.array(z.map(z.union([z.literal('x'), key]), z.string())) }))).toBe(expected);
+    });
+
+    it('names in a map are judged with the name above them, and a public value is not judged by name', () => {
+      expect(classifySensitivity('box', z.object({ api: z.map(z.enum(['key', 'host']), z.string()) }))).toBe('secret');
+      // the value is also judged without its key, except under the listed names of a record
+      const github = z.object({ key: z.string() });
+      expect(classifySensitivity('api', z.map(z.enum(['github']), github))).toBe('secret');
+      expect(classifySensitivity('api', z.record(z.templateLiteral(['git', z.enum(['hub'])]), github))).toBe('secret');
+      expect(classifySensitivity('api', z.record(z.nan() as never, github))).toBe('secret');
+      expect(classifySensitivity('api', z.record(z.intersection(z.enum(['github']), z.string()), github))).toBe('secret');
+      expect(classifySensitivity('api', z.record(z.enum(['github']), github))).toBe('public');
+      const shown = z.string().meta({ sensitivity: 'public' });
+      expect(classifySensitivity('box', z.map(z.enum(['k']).transform(toSecret), shown))).toBe('public');
+      expect(classifySensitivity('box', z.map(secretKeys, z.string()).meta({ sensitivity: 'public' }))).toBe('public');
+    });
+
+    it('a value that declares itself secret is, whatever its keys are', () => {
+      const hidden = z.string().meta({ secret: true });
+      expect(classifySensitivity('box', z.map(z.intersection(z.enum(['a']).nullable(), z.enum(['b']).nullable()), hidden))).toBe('secret');
+      expect(classifySensitivity('box', z.map(z.boolean(), hidden))).toBe('secret');
+      expect(classifySensitivity('box', z.map(z.boolean().transform(toSecret), z.string()))).toBe('secret');
+    });
+
+    it('a function over fixed names inside a list or an object key is not told either', () => {
+      const name = z.enum(['k']);
+      const keys = [z.tuple([name]).transform(([v]) => v), z.array(name).transform(([v]) => v), z.object({ name }).transform((v) => v.name), z.object({}).catchall(name.transform(toSecret)), z.set(name).transform((v) => [...v][0]), z.string().transform(toSecret).prefault('k')];
+      for (const key of keys) expect(classifySensitivity('box', z.map(key as z.ZodType, z.string()))).toBe('secret');
+      const plain = [z.tuple([z.number(), z.number()]), z.object({ x: z.number(), kind: name }), z.array(z.string()).transform((v) => v.join()), z.date()];
+      for (const key of plain) expect(classifySensitivity('box', z.map(key as z.ZodType, z.string()))).toBe('public');
+    });
+
+    it('a bound on the names is no way past them, and a shared enum counts once', () => {
+      const gaps = (n: number) => Array.from({ length: n }, () => z.literal('_').optional());
+      for (const n of [5, 14, 15, 30]) expect(classifySensitivity('box', z.record(z.templateLiteral([secretKeys, ...gaps(n)]), z.string()))).toBe('secret');
+      const thousand = z.enum(Array.from({ length: 1000 }, (_, i) => `n${i}`) as [string]);
+      expect(classifySensitivity('box', z.record(z.union(Array.from({ length: 25 }, () => z.union([thousand])) as never), z.string()))).toBe('public');
+    });
+
+    it('keys that refer to themselves, or are too many to list, end on the safe side', () => {
+      const loop: z.ZodType = z.lazy(() => z.union([z.literal('a'), loop]));
+      expect(classifySensitivity('box', z.map(z.intersection(loop, loop), z.string()))).toBe('secret');
+      const ten = z.enum(Array.from({ length: 10 }, (_, i) => `v${i}`) as [string]);
+      expect(classifySensitivity('box', z.record(z.templateLiteral([ten, ten, ten]), z.string()))).toBe('public');
+      expect(classifySensitivity('box', z.record(z.templateLiteral(Array.from({ length: 12 }, () => ten)), z.string()))).toBe('secret');
+    });
+  });
+
   it('an object getter that names a schema not made yet is secret, and still works once it is made', () => {
     let later: z.ZodType | undefined;
     const field = z.object({
