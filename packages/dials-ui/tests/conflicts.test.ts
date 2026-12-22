@@ -62,7 +62,7 @@ describe('toConflictList', () => {
 
   it('never reads out a secret just typed, nor hands it to format', () => {
     const seen: unknown[] = [];
-    const format = (value: unknown) => void seen.push(value);
+    const format = (value: unknown, conflict: unknown) => void seen.push(value, conflict);
     const id = '["apiKey"]';
     const chosen = (result: ReturnType<typeof combine>, choices: ConflictChoices, options: object) => toConflictList(result, choices, { ...options, format }).rows.map((r) => r.chosen).join();
     // masked by combine; known only from the field configs; inside an object, and inside a list
@@ -78,6 +78,14 @@ describe('toConflictList', () => {
     const opaque = chosen(whole, { '["llm"]': { value: new Map([['apiKey', 'PLAIN-new']]) } }, nested);
     expect(opaque).toBe(makeSecretRef('llm', true).masked);
     expect(chosen(peers(), { [id]: { value: undefined } }, {})).toContain(makeSecretRef('apiKey', false).masked);
+    // a flat dotted key over nested data, a list on the way, a SecretRef that carries more than it should
+    const dotted = { fields: [{ ...fields[0]!, key: 'network.apiKey', sensitivity: 'secret' as const, enumLabels: undefined }] };
+    const net = combine({ network: { host: 'h' } }, { network: { host: 'k', apiKey: 'PLAIN' } }, { strategyFor: () => 'conflict' });
+    for (const value of [{ host: 'n', apiKey: 'PLAIN' }, [{ apiKey: 'PLAIN' }], [new Map([['apiKey', 'PLAIN']])], { ...makeSecretRef('x', true), masked: 'PLAIN' }, { ...makeSecretRef('x', true), note: 'PLAIN' }]) {
+      const list = toConflictList(net, { '["network"]': { value } }, { ...dotted, format });
+      expect([list.rows[0]!.a.text, list.rows[0]!.b.text, list.rows[0]!.chosen].join()).not.toContain('PLAIN');
+    }
+    expect(JSON.stringify(seen)).not.toContain('PLAIN');
   });
 
   it('masks what the field configs call secret also when combine was not told', () => {
@@ -112,11 +120,30 @@ describe('toConflictList', () => {
       const list = toConflictList({ conflicts: [{ path: ['v'], key: 'v', a, b, sources: ['a', 'b'], reason: 'different' }] });
       expect(list.rows[0]!.a.text, `${x} and ${y}`).not.toBe(list.rows[0]!.b.text);
     }
+    const typed = (a: unknown, value: unknown, options = {}) => {
+      const row = toConflictList(combine({ v: a }, { v: 2 }), { '["v"]': { value } }, options).rows[0]!;
+      return [row.a.text, row.chosen];
+    };
+    expect(typed('1', 1)).toEqual(['"1"', '1']);
     const stepped = { fields: [{ ...fields[0]!, key: 'v', enumLabels: undefined, step: 0.1 }] };
     expect(texts(0.11, 0.12, stepped)).toEqual(['0.11', '0.12']);
-    const typed = toConflictList(combine({ v: 1 }, { v: 2 }), { '["v"]': { value: 1.04 } }, stepped).rows[0]!;
-    expect([typed.a.text, typed.chosen]).toEqual(['1', '1.04']);
+    expect(typed(1, 1.04, stepped)).toEqual(['1', '1.04']);
+    expect(typed(1.04, 1, stepped)).toEqual(['1.04', '1']);
     expect(texts(1, 2, { format: (v: unknown) => (v === 1 ? 'one' : undefined) })).toEqual(['one', '2']);
+  });
+
+  it('shows a value of any kind without failing: one that holds itself, a URL, a getter that throws', () => {
+    class Node { constructor(public parent?: Node, public kids: Node[] = []) {} }
+    const parent = new Node();
+    parent.kids.push(new Node(parent));
+    const map = new Map<string, unknown>();
+    map.set('me', map);
+    const bad = new (class Bad { get x() { return 1; } toString(): string { throw new Error('no'); } })();
+    const text = (v: unknown) => toConflictList({ conflicts: [{ path: ['v'], key: 'v', a: v, b: 1, sources: ['a', 'b'], reason: 'different' }] }).rows[0]!.a.text;
+    expect(text(parent)).toBe('Node {"parent":undefined,"kids":[Node {"parent":…,"kids":[]}]}');
+    expect(text(map)).toBe('Map {"me" => …}');
+    expect([text(new URL('https://a.example/')), text(new URL('https://b.example/'))]).toEqual(['https://a.example/', 'https://b.example/']);
+    expect(text(bad)).toBe('unreadable value');
   });
 
   it('keeps apart keys with a dot, and a key named __proto__', () => {

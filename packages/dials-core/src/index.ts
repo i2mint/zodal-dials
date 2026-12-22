@@ -70,6 +70,8 @@ export {
   redactSecretsFromLayer,
 } from './secrets.js';
 export type { SecretBackend } from './secrets.js';
+export { concealSecrets } from './conceal.js';
+export type { ConcealOptions } from './conceal.js';
 
 export { evaluateConstraints } from './constraints.js';
 export type {

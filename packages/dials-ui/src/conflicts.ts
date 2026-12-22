@@ -9,8 +9,8 @@
  * `resolveConflicts`, so the list never calls settled what applying would refuse.
  */
 
-import { isSecretRef, isUnset, makeSecretRef, resolveConflicts } from '@zodal/dials-core';
-import type { CombineConflict, CombineResult, ConflictChoice, SettingKey, SettingValue } from '@zodal/dials-core';
+import { concealSecrets, isSecretRef, resolveConflicts } from '@zodal/dials-core';
+import type { CombineConflict, CombineResult, ConflictChoice, Sensitivity, SettingKey, SettingValue } from '@zodal/dials-core';
 import { humanizeFieldName } from '@zodal/core';
 import { formatValue, optionLabel } from './display.js';
 import type { LeafFieldConfig } from './leaves.js';
@@ -80,7 +80,7 @@ export interface ConflictList extends ConflictProgress {
 export interface ConflictListOptions {
   /** Field configs for labels, units and option names: `describeSettings(dials)`, and `describeLeaves` for nested ones. */
   fields?: ReadonlyArray<SettingFieldConfig | LeafFieldConfig>;
-  /** A value as text, instead of the default; `undefined` leaves it to the default. It never sees a secret: a `SecretRef` stands in for one inside the value, and it is not asked for one alone. */
+  /** A value as text, instead of the default; `undefined` leaves it to the default. What is masked in the list is masked for it, in the value and in the conflict; it is not asked for a `SecretRef` alone. */
   format?: (value: SettingValue, conflict: CombineConflict) => string | undefined;
   /** What a side with no value reads as. Default `'not set'`. */
   notSet?: string;
@@ -106,7 +106,8 @@ function refusalOf(conflict: CombineConflict, choice: ConflictChoice): string | 
 
 /** The rows, groups and progress to show for a `combine` result and the answers given so far. Answers to anything else are ignored. */
 export function toConflictList(result: Pick<CombineResult, 'conflicts'>, choices: ConflictChoices = {}, options: ConflictListOptions = {}): ConflictList {
-  const rows = result.conflicts.map((conflict) => toRow(conflict, answerFor(choices, conflict), options));
+  const sensitivityFor = sensitivityFrom(options.fields);
+  const rows = result.conflicts.map((conflict) => toRow(conflict, answerFor(choices, conflict), options, sensitivityFor));
   const byKey = new Map<SettingKey, ConflictRow[]>();
   for (const row of rows) {
     const key = row.conflict.path[0]!;
@@ -125,24 +126,26 @@ function progressOf(rows: ConflictRow[]): ConflictProgress {
   return { rows, state: { a: state('a'), b: state('b') }, open: rows.filter((row) => row.choice === undefined).length };
 }
 
-function toRow(conflict: CombineConflict, answer: ConflictChoice, options: ConflictListOptions): ConflictRow {
-  const field = fieldAt(conflict.path, options.fields);
-  const text = textsOf(conflict, field, options);
-  const shown = { a: concealed(conflict.a, conflict.path, options.fields), b: concealed(conflict.b, conflict.path, options.fields) };
-  const side = (name: ConflictSide): ConflictSideView => {
-    const refused = refusalOf(conflict, name);
-    return { source: conflict.sources[name === 'a' ? 0 : 1], text: text(shown[name], [shown[name === 'a' ? 'b' : 'a']]), ...(refused === undefined ? {} : { refused }) };
+function toRow(conflict: CombineConflict, answer: ConflictChoice, options: ConflictListOptions, sensitivityFor: ReturnType<typeof sensitivityFrom>): ConflictRow {
+  const { path } = conflict;
+  const conceal = (value: SettingValue): SettingValue => (sensitivityFor ? concealSecrets(value, sensitivityFor, { path }) : value);
+  const shown = { ...conflict, a: conceal(conflict.a), b: conceal(conflict.b) };
+  const refused = answer === undefined ? undefined : refusalOf(conflict, answer);
+  const typed = typeof answer === 'object' && refused === undefined;
+  const values = [shown.a, shown.b];
+  // Which part of a masked conflict is secret is not known here: a value typed for it is hidden whole.
+  if (typed) values.push(conflict.masked ? concealSecrets(answer.value, () => 'secret', { path }) : conceal(answer.value));
+  const [aText, bText, typedText] = textsOf(values, shown, fieldAt(path, options.fields), options);
+
+  const side = (name: ConflictSide, source: string, text: string): ConflictSideView => {
+    const no = refusalOf(conflict, name);
+    return { source, text, ...(no === undefined ? {} : { refused: no }) };
   };
-  const [a, b] = [side('a'), side('b')];
-  const row: ConflictRow = { id: conflictId(conflict), conflict, label: labelOf(conflict.path, options.fields), a, b, choice: undefined };
+  const [a, b] = [side('a', conflict.sources[0], aText!), side('b', conflict.sources[1], bText!)];
+  const row: ConflictRow = { id: conflictId(conflict), conflict, label: labelOf(path, options.fields), a, b, choice: undefined };
   if (answer === undefined) return row;
-  const refused = refusalOf(conflict, answer);
   if (refused !== undefined) return { ...row, refused };
-  if (typeof answer === 'object') {
-    // Which part of a masked conflict is secret is not known here: a value typed for it is hidden whole.
-    const typed = conflict.masked ? hidden(answer.value, conflict.path) : concealed(answer.value, conflict.path, options.fields);
-    return { ...row, choice: 'value', chosen: text(typed, [shown.a, shown.b]) };
-  }
+  if (typed) return { ...row, choice: 'value', chosen: typedText! };
   const taken = answer === 'a' || answer === conflict.sources[0] ? 'a' : 'b';
   return { ...row, choice: taken, chosen: { a, b }[taken].text };
 }
@@ -178,67 +181,53 @@ const fieldAt = (path: readonly string[], fields: ConflictListOptions['fields'] 
 const labelOf = (path: readonly string[], fields: ConflictListOptions['fields']): string =>
   path.map((key, i) => fieldAt(path.slice(0, i + 1), fields)?.label ?? humanizeFieldName(key)).join(' › ');
 
-/** How a value of this conflict reads, next to `others`: one that would read as another of them does, but is not it, is written out in full. */
-function textsOf(conflict: CombineConflict, field: SettingFieldConfig | undefined, options: ConflictListOptions): (value: SettingValue, others: readonly SettingValue[]) => string {
+/**
+ * How the values of one row read. When two that differ would read the same, all are written out in full.
+ * `conflict` is the one `format` is given: its secrets concealed, as in `values`.
+ */
+function textsOf(values: readonly SettingValue[], conflict: CombineConflict, field: SettingFieldConfig | undefined, options: ConflictListOptions): string[] {
   const plain = (value: SettingValue): string => {
     if (value === undefined) return options.notSet ?? 'not set';
     if (field?.enumLabels && typeof value === 'string') return optionLabel(field, value);
     if (field && typeof value === 'number') return formatValue(field, value);
     return typeof value === 'string' && value !== '' ? value : inFull(value);
   };
-  return (value, others) => {
-    if (isSecretRef(value)) return value.masked;
-    const own = options.format?.(value, conflict);
-    if (own !== undefined) return own;
-    const text = plain(value);
-    const readsAsAnother = others.some((other) => !isSecretRef(other) && plain(other) === text && inFull(other) !== inFull(value));
-    return readsAsAnother && value !== undefined ? inFull(value) : text;
-  };
+  const read = values.map((value) => {
+    const own = isSecretRef(value) ? value.masked : options.format?.(value, conflict);
+    return own === undefined ? { text: plain(value), full: value === undefined ? undefined : inFull(value) } : { text: own, own: true };
+  });
+  const alike = read.some((x, i) => read.some((y, j) => j < i && !x.own && !y.own && x.text === y.text && x.full !== y.full));
+  return read.map(({ text, full }) => (alike ? (full ?? text) : text));
 }
 
-/** A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`), and a `SecretRef` as its mask. */
-function inFull(value: unknown): string {
+/** A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`), and a `SecretRef` as its mask. Never throws. */
+function inFull(value: unknown, inside: readonly unknown[] = []): string {
   if (typeof value === 'string') return JSON.stringify(value);
   if (typeof value === 'bigint') return `${value}n`;
-  if (typeof value !== 'object' || value === null || value instanceof RegExp) return String(value);
+  if (typeof value !== 'object' || value === null) return String(value);
   if (isSecretRef(value)) return value.masked;
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
-  if (Array.isArray(value)) return `[${value.map(inFull).join(',')}]`;
-  if (value instanceof Map) return `Map {${[...value].map(([k, v]) => `${inFull(k)} => ${inFull(v)}`).join(',')}}`;
-  if (value instanceof Set) return `Set {${[...value].map(inFull).join(',')}}`;
-  const body = `{${Object.entries(value).map(([k, v]) => `${JSON.stringify(k)}:${inFull(v)}`).join(',')}}`;
-  return isPlain(value) ? body : `${(value.constructor as { name?: string } | undefined)?.name ?? 'Object'} ${body}`;
+  if (inside.includes(value)) return '…'; // it holds itself
+  const write = (v: unknown): string => inFull(v, [...inside, value]);
+  const named = (body: string): string => `${(value.constructor as { name?: string } | undefined)?.name ?? 'Object'} ${body}`;
+  try {
+    if (value instanceof Date) return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
+    if (Array.isArray(value)) return `[${value.map(write).join(',')}]`;
+    if (value instanceof Map) return named(`{${[...value].map(([k, v]) => `${write(k)} => ${write(v)}`).join(',')}}`);
+    if (value instanceof Set) return named(`{${[...value].map(write).join(',')}}`);
+    const body = `{${Object.entries(value).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto === null || proto === Object.prototype) return body;
+    const own = String(value); // a `URL`, a `RegExp`: it says what it is
+    return own.startsWith('[object ') ? named(body) : own;
+  } catch {
+    return 'unreadable value';
+  }
 }
-
-const isPlain = (value: object): boolean => {
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === null || proto === Object.prototype;
-};
 
 // ── secrets ─────────────────────────────────────────────────────────────────
 
-/**
- * `value` with a `SecretRef` in place of what the field configs call secret, so no text and no
- * `format` sees one: also in a value just typed, and when `combine` was not given `sensitivityFor`.
- */
-function concealed(value: SettingValue, path: readonly string[], fields: ConflictListOptions['fields'] = []): SettingValue {
-  const secrets = fields.filter((field) => field.sensitivity === 'secret').map(segmentsOf);
-  if (secrets.length === 0) return value;
-  const isIndex = (key: string): boolean => /^\d+$/.test(key);
-  /** A secret field is at this path or above it, counting list indices or not. */
-  const secretAt = (at: readonly string[]): boolean =>
-    [at, at.filter((key) => !isIndex(key))].some((p) => secrets.some((secret) => secret.length <= p.length && secret.every((key, i) => key === p[i])));
-  const walk = (v: unknown, at: readonly string[]): unknown => {
-    if (isSecretRef(v)) return v;
-    if (secretAt(at)) return hidden(v, at);
-    if (Array.isArray(v)) return v.map((item, i) => walk(item, [...at, String(i)]));
-    if (typeof v !== 'object' || v === null || v instanceof Date) return v;
-    // Not plain data (a `Map`, a class instance): what is in it cannot be told, so it is hidden whole where a secret may be.
-    if (!isPlain(v)) return secrets.some((secret) => at.every((key, i) => key === secret[i])) ? hidden(v, at) : v;
-    return Object.fromEntries(Object.entries(v).map(([key, item]) => [key, walk(item, [...at, key])]));
-  };
-  return walk(value, path);
+/** `sensitivityFor` as the field configs have it, or `undefined` when they call nothing secret. */
+function sensitivityFrom(fields: ConflictListOptions['fields'] = []): ((key: SettingKey) => Sensitivity) | undefined {
+  const secret = new Set(fields.filter((field) => field.sensitivity === 'secret').map((field) => segmentsOf(field).join('.')));
+  return secret.size > 0 ? (key) => (secret.has(key) ? 'secret' : 'public') : undefined;
 }
-
-const hidden = (value: unknown, path: readonly string[]): unknown =>
-  isSecretRef(value) ? value : makeSecretRef(path.join('.'), !isUnset(value) && value !== undefined && value !== null && value !== '');
