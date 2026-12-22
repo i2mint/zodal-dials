@@ -230,6 +230,24 @@ describe('secrets in conflicts (#57)', () => {
     expect(combine({ day }, { day: 1 }, { sensitivityFor }).conflicts[0]).toMatchObject({ a: day, b: 1 });
   });
 
+  it('a number in the path is asked about with it and without it, in a list or a record', () => {
+    const only = (secret: string) => ({ sensitivityFor: (key: string) => (key === secret ? 'secret' : 'public') as 'secret' | 'public' });
+    const accounts = { 12: { servers: [{ key: mine }] } };
+    for (const secret of ['accounts.12.servers.0.key', 'accounts.12.servers.key', 'accounts.servers.key']) {
+      expect(JSON.stringify(combine({ accounts }, { accounts: 1 }, only(secret))), secret).not.toContain('PLAIN');
+    }
+    const merged = combine({ api: { 0: { key: mine } } }, { api: { 0: { key: theirs } } }, only('api.key'));
+    expect(JSON.stringify(merged)).not.toContain('PLAIN');
+  });
+
+  it('a shown SecretRef is no value for another conflict either, nor when its text is changed', () => {
+    const r = combine({ apiKey: mine, token: mine, theme: 1 }, { apiKey: theirs, token: theirs, theme: 2 }, { sensitivityFor });
+    const shown = r.conflicts[0]!.a as object;
+    expect(() => resolveConflicts(r, { token: { value: shown } })).toThrow(/would overwrite the secret/);
+    expect(() => resolveConflicts(r, { apiKey: { value: { ...shown, masked: 'set' } } })).toThrow(/would overwrite the secret/);
+    expect(resolveConflicts(r, { theme: { value: 3 } }).value).toEqual({ theme: 3 });
+  });
+
   it('masks a conflict about order, and one a function answers', () => {
     const [one, two] = [{ apiKey: mine }, { apiKey: theirs }];
     const order = combine({ servers: [one, two] }, { servers: [two, one] }, { sensitivityFor, strategyFor: () => 'ordered' });
