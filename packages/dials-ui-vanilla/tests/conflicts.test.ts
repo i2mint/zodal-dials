@@ -95,6 +95,38 @@ describe('renderConflictList', () => {
     expect(s.apply().disabled).toBe(false);
   });
 
+  it('draws the list’s texts only, when the conflicts themselves hold the secrets', () => {
+    const result = combine({ apiKey: 'sk-first' }, { apiKey: 'sk-second' });
+    expect(result.conflicts[0]!.a).toBe('sk-first');
+    const view = renderConflictList(toConflictList(result, {}, { sensitivityFor }), { onTake: vi.fn() });
+    view.update(toConflictList(result, { '["apiKey"]': { value: 'sk-typed' } }, { sensitivityFor }));
+    expect(view.element.outerHTML).not.toMatch(/sk-/);
+  });
+
+  it('keeps words apart without the stylesheet, and draws no Apply without a handler', () => {
+    const view = renderConflictList(toConflictList(combine({ theme: 'light' }, { theme: 'dark' }), {}), { onTake: vi.fn() }, { messages: { takeAll: undefined } });
+    expect([...view.element.querySelectorAll('label')].map((n) => n.textContent)).toEqual(['a light', 'b dark']);
+    expect(view.element.querySelector('.zodal-dials-conflicts-apply')).toBeNull();
+  });
+
+  it('keeps the focus on a setting’s own button, also when a setting is called group', () => {
+    const s = screen({ x: { p: 1, q: 1 }, group: { x: 1 } }, { x: { p: 2, q: 2 }, group: { x: 2 } });
+    const own = () => s.all<HTMLButtonElement>('[data-group="x"] .zodal-dials-conflicts-take-side')[0]!;
+    own().focus();
+    own().click();
+    expect(document.activeElement).toBe(own());
+  });
+
+  it('keeps the focus inside a shadow root', () => {
+    const result = combine({ theme: 'light' }, { theme: 'dark' });
+    const view = renderConflictList(toConflictList(result, {}), { onTake: vi.fn() });
+    const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
+    root.append(view.element);
+    view.element.querySelectorAll('input')[1]!.focus();
+    view.update(toConflictList(result, {}));
+    expect(root.activeElement).toBe(view.element.querySelectorAll('input')[1]);
+  });
+
   it('disables a side that cannot be taken, and says so', () => {
     const made = screen({ apiKey: 'sk-first' }, { apiKey: 'sk-second' });
     // A copy of the result has lost the real values behind its masked conflicts.
@@ -109,7 +141,7 @@ describe('renderConflictList', () => {
 
   it('shows a value of one’s own, as the list reads it', () => {
     const result = combine({ theme: 'light' }, { theme: 'dark' });
-    const view = renderConflictList(toConflictList(result, {}), { onTake: vi.fn() });
+    const view = renderConflictList(toConflictList(result, {}), { onTake: vi.fn(), onApply: vi.fn() });
     view.update(toConflictList(result, { '["theme"]': { value: 'system' } }));
     expect(view.element.textContent).toContain('Chosen: system');
     expect(view.element.querySelector<HTMLButtonElement>('.zodal-dials-conflicts-apply')!.disabled).toBe(false);

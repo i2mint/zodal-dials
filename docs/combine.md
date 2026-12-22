@@ -114,4 +114,4 @@ A saved view is a **sparse layer** over the collection's default view: it holds 
 
 ## Not here yet
 
-A renderer for the conflict list and ready-made strategies for filter expressions are the next slices: see i2mint/zodal-dials#57.
+A shadcn renderer for the conflict list and ready-made strategies for filter expressions are the next slices: see i2mint/zodal-dials#57.
