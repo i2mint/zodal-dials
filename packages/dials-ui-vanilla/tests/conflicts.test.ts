@@ -104,9 +104,26 @@ describe('renderConflictList', () => {
   });
 
   it('keeps words apart without the stylesheet, and draws no Apply without a handler', () => {
-    const view = renderConflictList(toConflictList(combine({ theme: 'light' }, { theme: 'dark' }), {}), { onTake: vi.fn() }, { messages: { takeAll: undefined } });
-    expect([...view.element.querySelectorAll('label')].map((n) => n.textContent)).toEqual(['a light', 'b dark']);
+    const list = toConflictList(combine({ theme: 'light', size: 1 }, { theme: 'dark', size: 2 }), {});
+    const view = renderConflictList(list, { onTake: vi.fn() }, { messages: { takeAll: undefined } });
+    expect([...view.element.querySelectorAll('label')].slice(0, 2).map((n) => n.textContent)).toEqual(['a light', 'b dark']);
+    expect(view.element.querySelector('.zodal-dials-conflicts-take-side')!.textContent).toBe('Take all from a');
     expect(view.element.querySelector('.zodal-dials-conflicts-apply')).toBeNull();
+  });
+
+  it('gives two lists on a page radio groups of their own', () => {
+    const list = toConflictList(combine({ theme: 'light' }, { theme: 'dark' }), {});
+    const name = () => renderConflictList(list, { onTake: vi.fn() }).element.querySelector('input')!.name;
+    expect(name()).not.toBe(name());
+  });
+
+  it('ties the note about an answer that is not taken to its row', () => {
+    const list = toConflictList(combine({ apiKey: 'sk-first' }, { apiKey: 'sk-second' }, { sensitivityFor }), { '["apiKey"]': { value: undefined as never } }, { sensitivityFor });
+    const row = { ...list.rows[0]!, choice: undefined, refused: 'for a developer' };
+    const view = renderConflictList({ ...list, rows: [row], groups: [{ ...list.groups[0]!, rows: [row] }] }, { onTake: vi.fn() });
+    const note = view.element.querySelector('p.zodal-dials-conflict-note')!;
+    expect(note.textContent).toBe('This answer cannot be applied');
+    expect(view.element.querySelector('fieldset')!.getAttribute('aria-describedby')).toBe(note.id);
   });
 
   it('keeps the focus on a setting’s own button, also when a setting is called group', () => {
