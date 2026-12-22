@@ -10,6 +10,7 @@
  * - faceted organization (`toGroups`) and search (`toIndexableSettings`, `createSubstringSearchProvider`,
  *   `parseScopedQuery`, `applyScopedFilters`, `searchSettings`).
  * - renderer-neutral display rules (`formatValue`, `optionLabel`, `toHexColor`, `sliderFraction`, `showsSearch`).
+ * - the conflict list of two combined peers (`toConflictList`, `takeSide`, `applyConflicts`).
  * - change-lifecycle helpers (`dirtyKeys`, `resetToDefault`, `unsetKey`, `recordLayerChange`, undo).
  */
 
@@ -71,6 +72,19 @@ export type { IndexField, SubstringSearchOptions, ScopeFilter, ParsedQuery, Filt
 
 export { dirtyKeys, isDirty, resetToDefault, unsetKey, recordLayerChange, applyLayerPatch } from './lifecycle.js';
 export type { ChangeRecord } from './lifecycle.js';
+
+export { toConflictList, takeSide, applyConflicts, conflictId } from './conflicts.js';
+export type {
+  ConflictList,
+  ConflictListOptions,
+  ConflictGroup,
+  ConflictProgress,
+  ConflictRow,
+  ConflictSideView,
+  ConflictSide,
+  ConflictChoices,
+  SideState,
+} from './conflicts.js';
 
 export { toSettingsForm, toFieldStates } from './form.js';
 export type { ToSettingsFormOptions } from './form.js';

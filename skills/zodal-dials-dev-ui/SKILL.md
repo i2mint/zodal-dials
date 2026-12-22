@@ -136,6 +136,11 @@ secret to a `SecretRef` even from an UNMASKED resolution.
 - `recordLayerChange(before, after)` → `ChangeRecord { forward, inverse }` (reversible RFC 6902 patches
   over the *serialized* layer, so UNSET survives); `applyLayerPatch(layer, ops)` redo/undo.
 
+**The conflict list** (two peers, `combine`): `toConflictList(result, choices, { fields })` → rows, groups,
+none/some/all per side, `open`, `canApply`; `takeSide(choices, rows, side)`; `applyConflicts(result,
+choices)`. Pure; whether an answer is taken is asked of dials-core's `resolveConflicts`, never decided
+here. See `docs/combine.md`.
+
 **The reactive store** (`createSettingsStore(dials, options)` → `SettingsStore`) is the framework-
 agnostic source of truth. It holds the ordered lower-scope stack + the editable (user) layer; every
 mutation re-resolves the cascade (effective + provenance + conflicts), recomputes the dirty set and

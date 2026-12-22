@@ -35,7 +35,7 @@
 import { deepClone, deepEqual, isPlainObject } from './util.js';
 import { isSecretRef } from './model.js';
 import type { MergeStrategy, SecretRef, Sensitivity, SettingKey, SettingValue } from './model.js';
-import { isMeaningfullySet, makeSecretRef } from './secrets.js';
+import { concealSecrets } from './conceal.js';
 
 /** Whether to keep what either side has, or only what both have. */
 export type CombineMode = 'union' | 'intersection';
@@ -150,8 +150,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
 
   const conflict = (path: string[], va: SettingValue, vb: SettingValue, reason: CombineConflict['reason'] = 'different'): void => {
     const real = { a: deepClone(va), b: deepClone(vb) };
-    const above = path.slice(0, -1).some((_, i) => isSecret(path.slice(0, i + 1)));
-    const shown = { a: shownAt(path, path, real.a, above), b: shownAt(path, path, real.b, above) };
+    const shown = { a: shownAt(path, real.a), b: shownAt(path, real.b) };
     const masked = !Object.is(shown.a, real.a) || !Object.is(shown.b, real.b);
     const c: CombineConflict = { path, key: pathKey(path), ...shown, sources, reason, ...(masked ? { masked } : {}) };
     if (options.sensitivityFor) unmasked.set(c, { ...real, standIns });
@@ -159,37 +158,8 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   };
 
   const standIns: SecretRef[] = []; // one list for all the conflicts: a ref shown in one is no value for another
-  /** The ref shown in place of a real value. */
-  const standIn = (key: string, isSet: boolean): SecretRef => {
-    const ref = makeSecretRef(key, isSet);
-    standIns.push(ref);
-    return ref;
-  };
-  const isIndex = (key: string): boolean => /^\d+$/.test(key); // of a list, or a record's key that looks like one
-  const isSecret = (path: readonly string[]): boolean => options.sensitivityFor?.(pathKey(path)) === 'secret';
-  /** `v` with a `SecretRef` in place of every secret in it; `v` itself when it holds none. `named` is `path` without list indices. */
-  const shownAt = (path: readonly string[], named: readonly string[], v: SettingValue, secret = false): SettingValue => {
-    if (!options.sensitivityFor) return v;
-    if (isSecretRef(v)) {
-      const { _tag, key, isSet, masked: _text, ...more } = v as SecretRef & Record<string, unknown>;
-      // Whatever else it carries is not shown; its own display text may be lost for the standard one.
-      if (Object.keys(more).length > 0 || typeof key !== 'string') return standIn(pathKey(path), isSet === true);
-      const ref = makeSecretRef(key, isSet === true);
-      return deepEqual(ref, v) ? v : ref;
-    }
-    const list = Array.isArray(v);
-    const opaque = typeof v === 'object' && v !== null && !list && !isPlainObject(v) && !(v instanceof Date && Object.keys(v).length === 0);
-    if (secret || opaque || isSecret(path) || (named !== path && isSecret(named)) || (path.some(isIndex) && isSecret(path.filter((k) => !isIndex(k))))) return standIn(pathKey(path), isMeaningfullySet(v));
-    if (!list && !isPlainObject(v)) return v;
-    const items = Object.entries(v).map(([k, item]) => {
-      const at = [...path, k];
-      return [k, item, shownAt(at, list ? named : named === path ? at : [...named, k], item)] as const;
-    });
-    if (items.every(([, item, shown]) => Object.is(item, shown))) return v;
-    const out: Record<string, unknown> | unknown[] = Array.isArray(v) ? [] : {};
-    for (const [k, , shown] of items) setOwn(out as Record<string, unknown>, k, shown);
-    return out;
-  };
+  const shownAt = (path: readonly string[], v: SettingValue): SettingValue =>
+    options.sensitivityFor ? concealSecrets(v, (key) => options.sensitivityFor!(key), { path, onStandIn: (ref) => void standIns.push(ref) }) : v;
 
   /** The combined value at `path`, or `ABSENT` when nothing is to be kept there (a conflict, or an intersection with no overlap). */
   const ABSENT = Symbol('absent');

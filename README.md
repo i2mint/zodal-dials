@@ -186,7 +186,7 @@ The result equals `dials.resolve(stack, options)` (masking included). Values are
 
 ## Two peers, no precedence (`combine`)
 
-Layers are ordered: the higher one wins. For two **peers** (two saved views, two profiles) there is no order, so `combine(a, b, { mode: 'union' | 'intersection' })` returns what they agree on and the **conflicts** as part of the result (path, both values, sources), with per-key strategies (sets, ordered lists, a filter's own algebra); `resolveConflicts` settles them. It is also in the zod-free entry. See [`docs/combine.md`](docs/combine.md).
+Layers are ordered: the higher one wins. For two **peers** (two saved views, two profiles) there is no order, so `combine(a, b, { mode: 'union' | 'intersection' })` returns what they agree on and the **conflicts** as part of the result (path, both values, sources), with per-key strategies (sets, ordered lists, a filter's own algebra); `resolveConflicts` settles them, and `toConflictList` in `@zodal/dials-ui` is the model of a screen that does. `combine` is also in the zod-free entry. See [`docs/combine.md`](docs/combine.md).
 
 ## Status
 

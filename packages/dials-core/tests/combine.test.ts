@@ -248,6 +248,12 @@ describe('secrets in conflicts (#57)', () => {
     expect(resolveConflicts(r, { theme: { value: 3 } }).value).toEqual({ theme: 3 });
   });
 
+  it('asks sensitivityFor as a method of the options, and hides what is under a secret setting next to a number key', () => {
+    const options = { secretKey: 'apiKey', sensitivityFor(key: string) { return key === this.secretKey ? ('secret' as const) : ('public' as const); } };
+    expect(JSON.stringify(combine({ apiKey: mine }, { apiKey: theirs }, options).conflicts)).not.toContain('PLAIN');
+    expect(JSON.stringify(combine({ 1: { apiKey: { 1: mine } } }, { 1: { apiKey: { 1: theirs } } }, options).conflicts)).not.toContain('PLAIN');
+  });
+
   it('masks a conflict about order, and one a function answers', () => {
     const [one, two] = [{ apiKey: mine }, { apiKey: theirs }];
     const order = combine({ servers: [one, two] }, { servers: [two, one] }, { sensitivityFor, strategyFor: () => 'ordered' });
