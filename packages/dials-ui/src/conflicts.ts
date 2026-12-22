@@ -9,7 +9,7 @@
  * `resolveConflicts`, so the list never calls settled what applying would refuse.
  */
 
-import { isSecretRef, resolveConflicts } from '@zodal/dials-core';
+import { isSecretRef, isUnset, makeSecretRef, resolveConflicts } from '@zodal/dials-core';
 import type { CombineConflict, CombineResult, ConflictChoice, SettingKey, SettingValue } from '@zodal/dials-core';
 import { humanizeFieldName } from '@zodal/core';
 import { formatValue, optionLabel } from './display.js';
@@ -28,7 +28,10 @@ export type ConflictChoices = Readonly<Record<string, ConflictChoice>>;
 export interface ConflictSideView {
   /** The side's name, from `combine`'s `sources`. */
   source: string;
-  /** Its value, as text. A secret reads as its mask when `combine` was given `sensitivityFor`. */
+  /**
+   * Its value, as text. A secret reads as its mask: one `combine` masked (`sensitivityFor`), and one
+   * whose field config is secret. Without either it is not known to be one.
+   */
   text: string;
   /** Why this side cannot be taken, if it cannot. Written for a developer. */
   refused?: string;
@@ -37,14 +40,17 @@ export interface ConflictSideView {
 /** One disagreement to settle. */
 export interface ConflictRow {
   id: string;
-  /** The conflict `combine` returned: hand over this very object, not a copy (see its `masked`). */
+  /**
+   * The conflict `combine` returned: hand over this very object, not a copy (see its `masked`).
+   * Its values are as `combine` gave them: in plain, for a secret, without `sensitivityFor`.
+   */
   conflict: CombineConflict;
   label: string;
   a: ConflictSideView;
   b: ConflictSideView;
   /** The side taken, `'value'` for a value of its own, or `undefined` while the row is open. */
   choice: ConflictSide | 'value' | undefined;
-  /** The answer as text (once there is one). */
+  /** The answer as text (once there is one). A value typed for a secret reads as its mask. */
   chosen?: string;
   /** Why the answer given is not taken: the row stays open. Written for a developer. */
   refused?: string;
@@ -74,7 +80,7 @@ export interface ConflictList extends ConflictProgress {
 export interface ConflictListOptions {
   /** Field configs for labels, units and option names: `describeSettings(dials)`, and `describeLeaves` for nested ones. */
   fields?: ReadonlyArray<SettingFieldConfig | LeafFieldConfig>;
-  /** A value as text, instead of the default; `undefined` leaves it to the default. Not asked for a `SecretRef`. */
+  /** A value as text, instead of the default; `undefined` leaves it to the default. It never sees a secret: a `SecretRef` stands in for one inside the value, and it is not asked for one alone. */
   format?: (value: SettingValue, conflict: CombineConflict) => string | undefined;
   /** What a side with no value reads as. Default `'not set'`. */
   notSet?: string;
@@ -122,16 +128,21 @@ function progressOf(rows: ConflictRow[]): ConflictProgress {
 function toRow(conflict: CombineConflict, answer: ConflictChoice, options: ConflictListOptions): ConflictRow {
   const field = fieldAt(conflict.path, options.fields);
   const text = textsOf(conflict, field, options);
+  const shown = { a: concealed(conflict.a, conflict.path, options.fields), b: concealed(conflict.b, conflict.path, options.fields) };
   const side = (name: ConflictSide): ConflictSideView => {
     const refused = refusalOf(conflict, name);
-    return { source: conflict.sources[name === 'a' ? 0 : 1], text: text(conflict[name]), ...(refused === undefined ? {} : { refused }) };
+    return { source: conflict.sources[name === 'a' ? 0 : 1], text: text(shown[name], [shown[name === 'a' ? 'b' : 'a']]), ...(refused === undefined ? {} : { refused }) };
   };
   const [a, b] = [side('a'), side('b')];
   const row: ConflictRow = { id: conflictId(conflict), conflict, label: labelOf(conflict.path, options.fields), a, b, choice: undefined };
   if (answer === undefined) return row;
   const refused = refusalOf(conflict, answer);
   if (refused !== undefined) return { ...row, refused };
-  if (typeof answer === 'object') return { ...row, choice: 'value', chosen: text(answer.value) };
+  if (typeof answer === 'object') {
+    // Which part of a masked conflict is secret is not known here: a value typed for it is hidden whole.
+    const typed = conflict.masked ? hidden(answer.value, conflict.path) : concealed(answer.value, conflict.path, options.fields);
+    return { ...row, choice: 'value', chosen: text(typed, [shown.a, shown.b]) };
+  }
   const taken = answer === 'a' || answer === conflict.sources[0] ? 'a' : 'b';
   return { ...row, choice: taken, chosen: { a, b }[taken].text };
 }
@@ -167,27 +178,67 @@ const fieldAt = (path: readonly string[], fields: ConflictListOptions['fields'] 
 const labelOf = (path: readonly string[], fields: ConflictListOptions['fields']): string =>
   path.map((key, i) => fieldAt(path.slice(0, i + 1), fields)?.label ?? humanizeFieldName(key)).join(' › ');
 
-/** How a value of this conflict reads. Two values that would read the same are written out in full, since they differ. */
-function textsOf(conflict: CombineConflict, field: SettingFieldConfig | undefined, options: ConflictListOptions): (value: SettingValue) => string {
-  const read = (value: SettingValue): string => {
-    if (isSecretRef(value)) return value.masked;
-    const own = options.format?.(value, conflict);
-    if (own !== undefined) return own;
+/** How a value of this conflict reads, next to `others`: one that would read as another of them does, but is not it, is written out in full. */
+function textsOf(conflict: CombineConflict, field: SettingFieldConfig | undefined, options: ConflictListOptions): (value: SettingValue, others: readonly SettingValue[]) => string {
+  const plain = (value: SettingValue): string => {
     if (value === undefined) return options.notSet ?? 'not set';
-    if (field && typeof value === 'string' && field.enumLabels) return optionLabel(field, value);
+    if (field?.enumLabels && typeof value === 'string') return optionLabel(field, value);
     if (field && typeof value === 'number') return formatValue(field, value);
     return typeof value === 'string' && value !== '' ? value : inFull(value);
   };
-  const same = !conflict.masked && !options.format && read(conflict.a) === read(conflict.b);
-  return same ? (value) => (value === undefined || isSecretRef(value) ? read(value) : inFull(value)) : read;
+  return (value, others) => {
+    if (isSecretRef(value)) return value.masked;
+    const own = options.format?.(value, conflict);
+    if (own !== undefined) return own;
+    const text = plain(value);
+    const readsAsAnother = others.some((other) => !isSecretRef(other) && plain(other) === text && inFull(other) !== inFull(value));
+    return readsAsAnother && value !== undefined ? inFull(value) : text;
+  };
 }
 
-/** A value written out: JSON, with a `SecretRef` as its mask, and plain text for what JSON has no form for. */
-function inFull(value: SettingValue): string {
-  try {
-    const json = JSON.stringify(value, (_key, v: unknown) => (isSecretRef(v) ? v.masked : typeof v === 'bigint' ? `${v}n` : v));
-    return json ?? String(value);
-  } catch {
-    return String(value);
-  }
+/** A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`), and a `SecretRef` as its mask. */
+function inFull(value: unknown): string {
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'bigint') return `${value}n`;
+  if (typeof value !== 'object' || value === null || value instanceof RegExp) return String(value);
+  if (isSecretRef(value)) return value.masked;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
+  if (Array.isArray(value)) return `[${value.map(inFull).join(',')}]`;
+  if (value instanceof Map) return `Map {${[...value].map(([k, v]) => `${inFull(k)} => ${inFull(v)}`).join(',')}}`;
+  if (value instanceof Set) return `Set {${[...value].map(inFull).join(',')}}`;
+  const body = `{${Object.entries(value).map(([k, v]) => `${JSON.stringify(k)}:${inFull(v)}`).join(',')}}`;
+  return isPlain(value) ? body : `${(value.constructor as { name?: string } | undefined)?.name ?? 'Object'} ${body}`;
 }
+
+const isPlain = (value: object): boolean => {
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype;
+};
+
+// ── secrets ─────────────────────────────────────────────────────────────────
+
+/**
+ * `value` with a `SecretRef` in place of what the field configs call secret, so no text and no
+ * `format` sees one: also in a value just typed, and when `combine` was not given `sensitivityFor`.
+ */
+function concealed(value: SettingValue, path: readonly string[], fields: ConflictListOptions['fields'] = []): SettingValue {
+  const secrets = fields.filter((field) => field.sensitivity === 'secret').map(segmentsOf);
+  if (secrets.length === 0) return value;
+  const isIndex = (key: string): boolean => /^\d+$/.test(key);
+  /** A secret field is at this path or above it, counting list indices or not. */
+  const secretAt = (at: readonly string[]): boolean =>
+    [at, at.filter((key) => !isIndex(key))].some((p) => secrets.some((secret) => secret.length <= p.length && secret.every((key, i) => key === p[i])));
+  const walk = (v: unknown, at: readonly string[]): unknown => {
+    if (isSecretRef(v)) return v;
+    if (secretAt(at)) return hidden(v, at);
+    if (Array.isArray(v)) return v.map((item, i) => walk(item, [...at, String(i)]));
+    if (typeof v !== 'object' || v === null || v instanceof Date) return v;
+    // Not plain data (a `Map`, a class instance): what is in it cannot be told, so it is hidden whole where a secret may be.
+    if (!isPlain(v)) return secrets.some((secret) => at.every((key, i) => key === secret[i])) ? hidden(v, at) : v;
+    return Object.fromEntries(Object.entries(v).map(([key, item]) => [key, walk(item, [...at, key])]));
+  };
+  return walk(value, path);
+}
+
+const hidden = (value: unknown, path: readonly string[]): unknown =>
+  isSecretRef(value) ? value : makeSecretRef(path.join('.'), !isUnset(value) && value !== undefined && value !== null && value !== '');

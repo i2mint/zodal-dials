@@ -60,6 +60,31 @@ describe('toConflictList', () => {
     }
   });
 
+  it('never reads out a secret just typed, nor hands it to format', () => {
+    const seen: unknown[] = [];
+    const format = (value: unknown) => void seen.push(value);
+    const id = '["apiKey"]';
+    const chosen = (result: ReturnType<typeof combine>, choices: ConflictChoices, options: object) => toConflictList(result, choices, { ...options, format }).rows.map((r) => r.chosen).join();
+    // masked by combine; known only from the field configs; inside an object, and inside a list
+    expect(chosen(peers(), { [id]: { value: 'PLAIN-new' } }, {})).toContain(makeSecretRef('apiKey', true).masked);
+    expect(chosen(combine(mine, shared), { [id]: { value: 'PLAIN-new' } }, { fields })).toContain(makeSecretRef('apiKey', true).masked);
+    const Llm = z.object({ host: z.string(), apiKey: z.string().optional(), keys: z.array(z.string()).optional().meta({ sensitivity: 'secret' }) });
+    const nested = { fields: describeLeaves(Llm, { prefix: 'llm' }) };
+    const whole = combine({ llm: { host: 'h' } }, { llm: { host: 'k' } }, { strategyFor: () => 'conflict' });
+    const text = chosen(whole, { '["llm"]': { value: { host: 'new', apiKey: 'PLAIN-new', keys: ['PLAIN-1'] } } }, nested);
+    expect(text).toContain('"host":"new"');
+    expect(text).toContain(makeSecretRef('x', true).masked);
+    expect(text + JSON.stringify(seen)).not.toContain('PLAIN');
+    const opaque = chosen(whole, { '["llm"]': { value: new Map([['apiKey', 'PLAIN-new']]) } }, nested);
+    expect(opaque).toBe(makeSecretRef('llm', true).masked);
+    expect(chosen(peers(), { [id]: { value: undefined } }, {})).toContain(makeSecretRef('apiKey', false).masked);
+  });
+
+  it('masks what the field configs call secret also when combine was not told', () => {
+    const list = toConflictList(combine(mine, shared), {}, { fields });
+    expect(list.rows.find((r) => r.id === '["apiKey"]')).toMatchObject({ a: { text: makeSecretRef('apiKey', true).masked }, b: { text: makeSecretRef('apiKey', true).masked } });
+  });
+
   it('says before the click that a copied secret conflict cannot be settled by a side', () => {
     const copy = structuredClone(peers());
     const list = toConflictList(copy);
@@ -78,9 +103,19 @@ describe('toConflictList', () => {
     expect(texts(1, '1')).toEqual(['1', '"1"']);
     expect(texts(undefined, null)).toEqual(['not set', 'null']);
     expect(texts('', 'x')).toEqual(['""', 'x']);
-    expect(texts(['a'], { k: 1n })).toEqual(['["a"]', '{"k":"1n"}']);
+    expect(texts(['a'], { k: 1n })).toEqual(['["a"]', '{"k":1n}']);
+    expect(texts('not set', undefined)).toEqual(['"not set"', 'not set']);
+    const day = new Date(0);
+    const pairs = [[NaN, null], [Infinity, -Infinity], [[undefined], [null]], [{ x: 1, y: undefined }, { x: 1 }], [{ k: 1n }, { k: '1n' }], [day, day.toISOString()], [/a/, /b/], [new Set([1]), new Set([2])]];
+    for (const [a, b] of pairs) {
+      const [x, y] = [a, b].map((v) => texts(v, 'another')[0]);
+      const list = toConflictList({ conflicts: [{ path: ['v'], key: 'v', a, b, sources: ['a', 'b'], reason: 'different' }] });
+      expect(list.rows[0]!.a.text, `${x} and ${y}`).not.toBe(list.rows[0]!.b.text);
+    }
     const stepped = { fields: [{ ...fields[0]!, key: 'v', enumLabels: undefined, step: 0.1 }] };
     expect(texts(0.11, 0.12, stepped)).toEqual(['0.11', '0.12']);
+    const typed = toConflictList(combine({ v: 1 }, { v: 2 }), { '["v"]': { value: 1.04 } }, stepped).rows[0]!;
+    expect([typed.a.text, typed.chosen]).toEqual(['1', '1.04']);
     expect(texts(1, 2, { format: (v: unknown) => (v === 1 ? 'one' : undefined) })).toEqual(['one', '2']);
   });
 

@@ -85,6 +85,8 @@ if (list.canApply) save(applyConflicts(both, choices));
 - **An open conflict blocks Apply**: `canApply` is false, and `applyConflicts` throws, naming what is open.
 - **What cannot be chosen is known before the click**: a side has `refused` when it cannot be taken (a secret in a copy of the result), and a row has it when its answer is not taken. Such a row stays open.
 - Labels, units and option names come from `fields`; add `describeLeaves(schema, { prefix })` for the settings inside an object. `format` replaces the text of a value.
+- A secret reads as its mask, also one just typed: what `combine` masked, and what `fields` call secret. Pass both; with neither, nothing says that it is one, and `row.conflict` holds what `combine` returned.
+- `canApply` says that every conflict has an answer, not that a typed value is valid: check that with the dials' own schema before saving.
 - Keep the result itself, not a copy, next to the choices: see [Secrets](#secrets).
 
 ## Views as overlays

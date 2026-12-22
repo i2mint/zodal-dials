@@ -12,7 +12,7 @@ const asText = (v: unknown): string => (v == null ? '' : String(v));
 
 /** The display label of an enum value (its `enumLabels` entry, else the value itself). */
 export function optionLabel(field: SettingFieldConfig, value: string): string {
-  return field.enumLabels?.[value] ?? value;
+  return field.enumLabels && Object.hasOwn(field.enumLabels, value) ? field.enumLabels[value]! : value;
 }
 
 /** Decimal places that a step implies (0.25 → 2, 0.1 → 1, 1 → 0, 1e-7 → 7). */
