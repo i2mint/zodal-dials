@@ -99,6 +99,27 @@ describe('toConflictList', () => {
     expect(list.rows.find((r) => r.id === '["apiKey"]')).toMatchObject({ a: { text: makeSecretRef('apiKey', true).masked }, b: { text: makeSecretRef('apiKey', true).masked } });
   });
 
+  it('masks by name what no field config names, when given sensitivityFor', () => {
+    const loose = defineDials(z.object({ extra: z.any(), size: z.number() }));
+    const options = { fields: describeSettings(loose), sensitivityFor: loose.sensitivityFor };
+    const a = { extra: { host: 'h1', apiKey: 'PLAIN-a' }, size: 1 };
+    const b = { extra: { host: 'h2', apiKey: 'PLAIN-b' }, size: 2 };
+    const whole = { strategyFor: () => 'conflict' as const };
+    const typed = { '["extra"]': { value: { host: 'h3', apiKey: 'PLAIN-new' } }, '["extra","apiKey"]': { value: 'PLAIN-new' } };
+    for (const result of [combine(a, b), combine(a, b, whole), combine(a, b, { ...whole, sensitivityFor: loose.sensitivityFor })]) {
+      const seen: unknown[] = [];
+      const list = toConflictList(result, typed, { ...options, format: (value, conflict) => void seen.push(value, conflict) });
+      const texts = list.rows.map((r) => [r.a.text, r.b.text, r.chosen].join()).join();
+      expect(texts + JSON.stringify(seen)).not.toContain('PLAIN');
+      expect(texts).toContain(makeSecretRef('x', true).masked);
+      expect(texts).toContain('h1');
+    }
+    // either one is enough: a field config the function calls public, and the function with no field configs
+    const only = toConflictList(combine(mine, shared), {}, { fields, sensitivityFor: () => 'public' });
+    expect(only.rows.at(-1)!.a.text).toBe(makeSecretRef('apiKey', true).masked);
+    expect(toConflictList(combine(mine, shared), {}, { sensitivityFor: dials.sensitivityFor }).rows.at(-1)!.a.text).toBe(makeSecretRef('apiKey', true).masked);
+  });
+
   it('says before the click that a copied secret conflict cannot be settled by a side', () => {
     const copy = structuredClone(peers());
     const list = toConflictList(copy);
@@ -120,7 +141,9 @@ describe('toConflictList', () => {
     expect(texts(['a'], { k: 1n })).toEqual(['["a"]', '{"k":1n}']);
     expect(texts('not set', undefined)).toEqual(['"not set"', 'not set']);
     const day = new Date(0);
-    const pairs = [[NaN, null], [Infinity, -Infinity], [[undefined], [null]], [{ x: 1, y: undefined }, { x: 1 }], [{ k: 1n }, { k: '1n' }], [day, day.toISOString()], [/a/, /b/], [new Set([1]), new Set([2])]];
+    const pairs = [[NaN, null], [Infinity, -Infinity], [[undefined], [null]], [{ x: 1, y: undefined }, { x: 1 }], [{ k: 1n }, { k: '1n' }], [day, day.toISOString()], [/a/, /b/], [new Set([1]), new Set([2])],
+      [new File(['x'], 'a.txt'), new File(['x'], 'b.txt')], [new File(['x'], 'a.txt', { lastModified: 1 }), new File(['x'], 'a.txt', { lastModified: 2 })], [new Blob(['x']), new Blob(['xy'])],
+      [new Uint8Array([1, 2]), new Uint16Array([1, 2])], [new Uint8Array([1]).buffer, new Uint8Array([2]).buffer], [new DataView(new Uint8Array([1, 2]).buffer, 1), new DataView(new Uint8Array([1, 3]).buffer, 1)]];
     for (const [a, b] of pairs) {
       const [x, y] = [a, b].map((v) => texts(v, 'another')[0]);
       const list = toConflictList({ conflicts: [{ path: ['v'], key: 'v', a, b, sources: ['a', 'b'], reason: 'different' }] });
@@ -150,6 +173,9 @@ describe('toConflictList', () => {
     expect(text(map)).toBe('Map {"me" => …}');
     expect([text(new URL('https://a.example/')), text(new URL('https://b.example/'))]).toEqual(['https://a.example/', 'https://b.example/']);
     expect(text(bad)).toBe('unreadable value');
+    expect(text(Object.assign(() => 1, { toString() { throw new Error('no'); } }))).toBe('unreadable value');
+    expect([text(new Uint8Array([1, 2])), text(new Uint8Array([1, 2]).buffer)]).toEqual(['Uint8Array [1,2]', 'ArrayBuffer [1,2]']);
+    expect(text(new File(['x'], 'a.txt', { type: 'text/plain', lastModified: 5 }))).toBe('File {"name":"a.txt","size":1,"type":"text/plain","lastModified":5}');
   });
 
   it('keeps apart keys with a dot, and a key named __proto__', () => {

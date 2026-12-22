@@ -24,6 +24,7 @@ const isIndex = (key: string): boolean => /^\d+$/.test(key);
  * `sensitivityFor` is asked for the dotted key of every setting on the way, and where a key is a
  * number (as in a list) also without it. A setting that is secret hides all it holds, and so does a
  * value that is no plain data (a class instance, a `Map`; not a `Date`): what is in it cannot be told.
+ * So is a value met again inside itself.
  * A `SecretRef` in the value is shown as its key, whether it is set, and the standard mask only.
  */
 export function concealSecrets(value: SettingValue, sensitivityFor: (key: SettingKey) => Sensitivity, options: ConcealOptions = {}): SettingValue {
@@ -37,7 +38,7 @@ export function concealSecrets(value: SettingValue, sensitivityFor: (key: Settin
   const isSecret = (path: readonly string[], named: readonly string[]): boolean =>
     declared(path) || (named !== path && declared(named)) || (path.some(isIndex) && declared(path.filter((key) => !isIndex(key))));
 
-  const show = (path: readonly string[], named: readonly string[], v: SettingValue, secret: boolean): SettingValue => {
+  const show = (path: readonly string[], named: readonly string[], v: SettingValue, secret: boolean, inside: readonly unknown[] = []): SettingValue => {
     if (isSecretRef(v)) {
       const { _tag, key, isSet, masked: _text, ...more } = v as SecretRef & Record<string, unknown>;
       // Whatever else it carries is not shown; its own display text may be lost for the standard one.
@@ -47,11 +48,11 @@ export function concealSecrets(value: SettingValue, sensitivityFor: (key: Settin
     }
     const list = Array.isArray(v);
     const opaque = typeof v === 'object' && v !== null && !list && !isPlainObject(v) && !(v instanceof Date && Object.keys(v).length === 0);
-    if (secret || opaque || isSecret(path, named)) return standIn(path, isMeaningfullySet(v));
+    if (secret || opaque || inside.includes(v) || isSecret(path, named)) return standIn(path, isMeaningfullySet(v));
     if (!list && !isPlainObject(v)) return v;
     const items = Object.entries(v).map(([k, item]) => {
       const at = [...path, k];
-      return [k, item, show(at, list ? named : named === path ? at : [...named, k], item, false)] as const;
+      return [k, item, show(at, list ? named : named === path ? at : [...named, k], item, false, [...inside, v])] as const;
     });
     if (items.every(([, item, shown]) => Object.is(item, shown))) return v;
     const out: Record<string, unknown> | unknown[] = Array.isArray(v) ? [] : {};

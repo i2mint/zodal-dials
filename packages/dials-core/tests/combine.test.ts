@@ -1,7 +1,7 @@
 /** combine / resolveConflicts: two peer mappings without a precedence, conflicts as part of the result. */
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { combine, combineStrategyFrom, defineDials, makeSecretRef, pathKey, resolve, resolveConflicts } from '../src/index.js';
+import { combine, combineStrategyFrom, concealSecrets, defineDials, makeSecretRef, pathKey, resolve, resolveConflicts } from '../src/index.js';
 import { combine as lightCombine } from '../src/cascade-entry.js';
 
 describe('combine: union', () => {
@@ -261,6 +261,20 @@ describe('secrets in conflicts (#57)', () => {
     const answered = combine({ apiKey: mine }, { apiKey: theirs }, { sensitivityFor, strategyFor: () => () => ({ conflict: true }) });
     expect(answered.conflicts[0]).toMatchObject({ masked: true });
     expect(JSON.stringify([order, answered])).not.toContain('PLAIN');
+  });
+
+  it('concealSecrets hides a value met again inside itself, and only there', () => {
+    const loop: Record<string, unknown> = { name: 'n', apiKey: mine };
+    loop.self = loop;
+    loop.list = [loop, 1];
+    const hidden = (key: string) => makeSecretRef(key, true);
+    expect(concealSecrets(loop, sensitivityFor)).toEqual({ name: 'n', apiKey: hidden('apiKey'), self: hidden('self'), list: [hidden('list.0'), 1] });
+    const list: unknown[] = ['x'];
+    list.push(list);
+    expect(concealSecrets(list, () => 'public', { path: ['v'] })).toEqual(['x', hidden('v.1')]);
+    const twice = { x: 1 };
+    const beside = { a: twice, b: [twice, twice] };
+    expect(concealSecrets(beside, () => 'public')).toBe(beside); // shared, not inside itself
   });
 
   it('NaN is a value like another: not masked, with the option or without', () => {

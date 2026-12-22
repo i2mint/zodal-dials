@@ -30,7 +30,8 @@ export interface ConflictSideView {
   source: string;
   /**
    * Its value, as text. A secret reads as its mask: one `combine` masked (`sensitivityFor`), and one
-   * at, above or below which `fields` has a secret setting, by its key. Without either it is not known to be one.
+   * at, above or below which `fields` has a secret setting, by its key, or the list's own `sensitivityFor` finds one.
+   * Without any of them it is not known to be one.
    */
   text: string;
   /** Why this side cannot be taken, if it cannot. Written for a developer. */
@@ -80,6 +81,11 @@ export interface ConflictList extends ConflictProgress {
 export interface ConflictListOptions {
   /** Field configs for labels, units and option names: `describeSettings(dials)`, and `describeLeaves` for nested ones. */
   fields?: ReadonlyArray<SettingFieldConfig | LeafFieldConfig>;
+  /**
+   * How sensitive a setting is, by its dotted key: pass `dials.sensitivityFor`, as to `combine`. It also judges a key no
+   * field names (an `apiKey` in a `z.any()` setting). What it or `fields` calls secret is masked.
+   */
+  sensitivityFor?: (key: SettingKey) => Sensitivity;
   /** A value as text, instead of the default; `undefined` leaves it to the default. What is masked in the list is masked for it, in the value and in the conflict; it is not asked for a `SecretRef` alone. */
   format?: (value: SettingValue, conflict: CombineConflict) => string | undefined;
   /** What a side with no value reads as. Default `'not set'`. */
@@ -106,7 +112,7 @@ function refusalOf(conflict: CombineConflict, choice: ConflictChoice): string | 
 
 /** The rows, groups and progress to show for a `combine` result and the answers given so far. Answers to anything else are ignored. */
 export function toConflictList(result: Pick<CombineResult, 'conflicts'>, choices: ConflictChoices = {}, options: ConflictListOptions = {}): ConflictList {
-  const sensitivityFor = sensitivityFrom(options.fields);
+  const sensitivityFor = sensitivityFrom(options);
   const rows = result.conflicts.map((conflict) => toRow(conflict, answerFor(choices, conflict), options, sensitivityFor));
   const byKey = new Map<SettingKey, ConflictRow[]>();
   for (const row of rows) {
@@ -201,21 +207,36 @@ function textsOf(values: readonly SettingValue[], conflict: CombineConflict, fie
   return read.map(({ text, full }) => (alike ? (full ?? text) : text));
 }
 
-/** A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`), and a `SecretRef` as its mask. */
+/** The numbers in an `ArrayBuffer`, a typed array or a `DataView` (its bytes), or `undefined` for anything else. */
+function numbersIn(value: object): string | undefined {
+  if (ArrayBuffer.isView(value)) return value instanceof DataView ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength).join() : (value as Uint8Array).join();
+  return /^\[object (Shared)?ArrayBuffer\]$/.test(Object.prototype.toString.call(value)) ? new Uint8Array(value as ArrayBuffer).join() : undefined;
+}
+
+/** What tells one `File` or `Blob` from another without reading it, or `undefined` for anything else. */
+function fileFacts(value: object): Record<string, unknown> | undefined {
+  if (typeof Blob === 'undefined' || !(value instanceof Blob)) return undefined;
+  const { name, size, type, lastModified } = value as Blob & Partial<File>;
+  return { ...(name === undefined ? {} : { name }), size, type, ...(lastModified === undefined ? {} : { lastModified }) };
+}
+
+/** A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`, a `File`, bytes), and a `SecretRef` as its mask. */
 function inFull(value: unknown, inside: readonly unknown[] = []): string {
   if (typeof value === 'string') return JSON.stringify(value);
   if (typeof value === 'bigint') return `${value}n`;
-  if (typeof value !== 'object' || value === null) return String(value);
-  if (isSecretRef(value)) return value.masked;
-  if (inside.includes(value)) return '…'; // it holds itself
-  const write = (v: unknown): string => inFull(v, [...inside, value]);
-  const named = (body: string): string => `${(value.constructor as { name?: string } | undefined)?.name ?? 'Object'} ${body}`;
   try {
+    if (typeof value !== 'object' || value === null) return String(value);
+    if (isSecretRef(value)) return value.masked;
+    if (inside.includes(value)) return '…'; // it holds itself
+    const write = (v: unknown): string => inFull(v, [...inside, value]);
+    const named = (body: string): string => `${(value.constructor as { name?: string } | undefined)?.name ?? 'Object'} ${body}`;
     if (value instanceof Date) return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
     if (Array.isArray(value)) return `[${value.map(write).join(',')}]`;
     if (value instanceof Map) return named(`{${[...value].map(([k, v]) => `${write(k)} => ${write(v)}`).join(',')}}`);
     if (value instanceof Set) return named(`{${[...value].map(write).join(',')}}`);
-    const body = `{${Object.entries(value).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
+    const numbers = numbersIn(value);
+    if (numbers !== undefined) return named(`[${numbers}]`);
+    const body = `{${Object.entries(fileFacts(value) ?? value).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
     const proto: unknown = Object.getPrototypeOf(value);
     if (proto === null || proto === Object.prototype) return body;
     const own = String(value); // a `URL`, a `RegExp`: it says what it is
@@ -227,8 +248,10 @@ function inFull(value: unknown, inside: readonly unknown[] = []): string {
 
 // ── secrets ─────────────────────────────────────────────────────────────────
 
-/** `sensitivityFor` as the field configs have it, or `undefined` when they call nothing secret. */
-function sensitivityFrom(fields: ConflictListOptions['fields'] = []): ((key: SettingKey) => Sensitivity) | undefined {
+/** What the options call secret: the field configs, by exact key, and their own `sensitivityFor`; `undefined` when neither says anything. */
+function sensitivityFrom(options: ConflictListOptions): ((key: SettingKey) => Sensitivity) | undefined {
+  const { fields = [] } = options;
   const secret = new Set(fields.filter((field) => field.sensitivity === 'secret').map((field) => segmentsOf(field).join('.')));
-  return secret.size > 0 ? (key) => (secret.has(key) ? 'secret' : 'public') : undefined;
+  if (secret.size === 0 && !options.sensitivityFor) return undefined;
+  return (key) => (secret.has(key) ? 'secret' : (options.sensitivityFor?.(key) ?? 'public'));
 }

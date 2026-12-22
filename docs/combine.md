@@ -56,7 +56,7 @@ resolveConflicts(both, { apiKey: 'a' }).value.apiKey; // the first side's real k
 - A masked conflict does not carry the secret: logging, storing or sending it gives the `SecretRef` only. The real values stay in the process that called `combine`, for the very conflict objects it returned.
 - Choosing a side on a copy or a proxy of one (a state library's draft, say) throws, and so does `{ value }` with the `SecretRef` that was shown: neither writes a `SecretRef` over a real secret. A `SecretRef` with the same `key` and `isSet` counts as the one shown, so to put a newly stored secret there, give the ref a key of its own. Keep the `masked` field with the values: a copy without it is an ordinary conflict. Editing a masked conflict's `a` or `b` changes only what is shown.
 - `dials.sensitivityFor` judges a whole top-level setting: an object with one secret field is secret, so every conflict in it shows two `SecretRef`s, its public fields included. To hide only the secret part, pass your own function, which is asked for each dotted key (`llm`, `llm.model`, `llm.apiKey`; where a key is a number, as in a list, also `servers.apiKey`, without it).
-- A value that is no plain data (a class instance, a `Map`; not a `Date`) is hidden whole. Keys are not hidden: do not use a secret as the key of a record.
+- A value that is no plain data (a class instance, a `Map`; not a `Date`) is hidden whole, and so is one met again inside itself. Keys are not hidden: do not use a secret as the key of a record.
 - `value` is the data to apply, not to show. A secret both sides agree on, or that only one side has, is in it as given (`maskSecrets` makes a version to show).
 - Whether two secrets differ is still told: that is what the conflict is.
 - The same rule for any value: `concealSecrets(value, sensitivityFor, { path })`.
@@ -70,14 +70,15 @@ import { applyConflicts, describeSettings, takeSide, toConflictList } from '@zod
 
 const both = combine(mine, shared, { sources: ['mine', 'shared'], sensitivityFor: dials.sensitivityFor });
 let choices = {}; // the app's state
-let list = toConflictList(both, choices, { fields: describeSettings(dials) });
+const shown = { fields: describeSettings(dials), sensitivityFor: dials.sensitivityFor };
+let list = toConflictList(both, choices, shown);
 
 list.groups; // one per setting: { key, label, rows, state, open }
 list.rows[0]; // { id, label: 'Theme', a: { source: 'mine', text: 'Light' }, b: { source: 'shared', text: 'Dark' }, choice: undefined, … }
 
 choices = takeSide(choices, list.rows, 'a'); // everything from the first side; or one group's rows, or [row]
 choices = { ...choices, [list.rows[0].id]: { value: 'system' } }; // a value of its own
-list = toConflictList(both, choices, { fields: describeSettings(dials) });
+list = toConflictList(both, choices, shown);
 
 list.state; // { a: 'some', b: 'none' }: none / some / all of the rows take that side
 if (list.canApply) save(applyConflicts(both, choices));
@@ -86,7 +87,7 @@ if (list.canApply) save(applyConflicts(both, choices));
 - **An open conflict blocks Apply**: `canApply` is false, and `applyConflicts` throws, naming what is open.
 - **What cannot be chosen is known before the click**: a side has `refused` when it cannot be taken (a secret in a copy of the result), and a row has it when its answer is not taken. Such a row stays open.
 - Labels, units and option names come from `fields`; add `describeLeaves(schema, { prefix })` for the settings inside an object. `format` replaces the text of a value.
-- A secret reads as its mask, also one just typed: what `combine` masked, and what `fields` call secret. Pass both; with neither, nothing says that it is one, and `row.conflict` holds what `combine` returned. An object whose field config is secret (one secret inside makes it so) is hidden with its public fields, as in `combine`.
+- A secret reads as its mask, also one just typed: what `combine` masked, and what `fields` or the list's own `sensitivityFor` call secret. `fields` know a secret by its exact key only; `sensitivityFor` also judges a key by its name, such as an `apiKey` in a `z.any()` setting. Pass it to both; with none of them, nothing says that it is one, and `row.conflict` holds what `combine` returned. An object whose field config is secret (one secret inside makes it so) is hidden with its public fields, as in `combine`.
 - `canApply` says that every conflict has an answer, not that a typed value is valid: check that with the dials' own schema before saving.
 - Keep the result itself, not a copy, next to the choices: see [Secrets](#secrets).
 
