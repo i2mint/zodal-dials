@@ -406,6 +406,7 @@ describe('the search for a nested secret reaches every container and always ends
       const github = z.object({ key: z.string() });
       expect(classifySensitivity('api', z.map(z.enum(['github']), github))).toBe('secret');
       expect(classifySensitivity('api', z.record(z.templateLiteral(['git', z.enum(['hub'])]), github))).toBe('secret');
+      expect(classifySensitivity('api', z.record(z.nan() as never, github))).toBe('secret');
       expect(classifySensitivity('api', z.record(z.intersection(z.enum(['github']), z.string()), github))).toBe('secret');
       expect(classifySensitivity('api', z.record(z.enum(['github']), github))).toBe('public');
       const shown = z.string().meta({ sensitivity: 'public' });
@@ -422,7 +423,7 @@ describe('the search for a nested secret reaches every container and always ends
 
     it('a function over fixed names inside a list or an object key is not told either', () => {
       const name = z.enum(['k']);
-      const keys = [z.tuple([name]).transform(([v]) => v), z.array(name).transform(([v]) => v), z.object({ name }).transform((v) => v.name), z.set(name).transform((v) => [...v][0]), z.string().transform(toSecret).prefault('k')];
+      const keys = [z.tuple([name]).transform(([v]) => v), z.array(name).transform(([v]) => v), z.object({ name }).transform((v) => v.name), z.object({}).catchall(name.transform(toSecret)), z.set(name).transform((v) => [...v][0]), z.string().transform(toSecret).prefault('k')];
       for (const key of keys) expect(classifySensitivity('box', z.map(key as z.ZodType, z.string()))).toBe('secret');
       const plain = [z.tuple([z.number(), z.number()]), z.object({ x: z.number(), kind: name }), z.array(z.string()).transform((v) => v.join()), z.date()];
       for (const key of plain) expect(classifySensitivity('box', z.map(key as z.ZodType, z.string()))).toBe('public');

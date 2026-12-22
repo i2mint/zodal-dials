@@ -188,7 +188,7 @@ function keyNames(keyType: z.ZodType): (KeyNames & { listed: boolean }) | undefi
 }
 
 /** Key schemas whose names are put together, or belong to a part of the key only (a map's key can be a list or an object). */
-const COMPOSED = new Set(['intersection', 'template_literal', 'boolean', 'success', 'object', 'record', 'map', 'array', 'tuple', 'set']);
+const COMPOSED = new Set(['intersection', 'template_literal', 'boolean', 'success', 'void', 'nan', 'object', 'record', 'map', 'array', 'tuple', 'set']);
 
 /** One step of {@link keyNames} (`undefined`: too many to list); `visit` reads an inner schema, given the same unless told otherwise. */
 function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, given?: OtherKeys) => KeyNames): KeyNames | undefined {
@@ -227,7 +227,7 @@ function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, g
     case 'tuple':
     case 'set': {
       const fields = schema instanceof z.ZodObject ? fieldsOf(schema as z.ZodObject<z.ZodRawShape>).map(([, field]) => field) : [];
-      const parts = [...fields, def.element, def.items, def.rest, def.keyType, def.valueType].flat().filter(isSchema).map((part) => visit(part));
+      const parts = [...fields, def.catchall, def.element, def.items, def.rest, def.keyType, def.valueType].flat().filter(isSchema).map((part) => visit(part));
       return { names: new Set(parts.flatMap(({ names }) => [...names])), others: parts.map(({ others }) => others).reduce(moreOthers, 'none') };
     }
     case 'lazy':
