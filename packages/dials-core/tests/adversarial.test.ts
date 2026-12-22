@@ -402,7 +402,12 @@ describe('the search for a nested secret reaches every container and always ends
 
     it('names in a map are judged with the name above them, and a public value is not judged by name', () => {
       expect(classifySensitivity('box', z.object({ api: z.map(z.enum(['key', 'host']), z.string()) }))).toBe('secret');
-      expect(classifySensitivity('api', z.map(z.enum(['github']), z.object({ key: z.string() })))).toBe('public');
+      // the value is also judged without its key, except under the listed names of a record
+      const github = z.object({ key: z.string() });
+      expect(classifySensitivity('api', z.map(z.enum(['github']), github))).toBe('secret');
+      expect(classifySensitivity('api', z.record(z.templateLiteral(['git', z.enum(['hub'])]), github))).toBe('secret');
+      expect(classifySensitivity('api', z.record(z.intersection(z.enum(['github']), z.string()), github))).toBe('secret');
+      expect(classifySensitivity('api', z.record(z.enum(['github']), github))).toBe('public');
       const shown = z.string().meta({ sensitivity: 'public' });
       expect(classifySensitivity('box', z.map(z.enum(['k']).transform(toSecret), shown))).toBe('public');
       expect(classifySensitivity('box', z.map(secretKeys, z.string()).meta({ sensitivity: 'public' }))).toBe('public');
@@ -413,6 +418,14 @@ describe('the search for a nested secret reaches every container and always ends
       expect(classifySensitivity('box', z.map(z.intersection(z.enum(['a']).nullable(), z.enum(['b']).nullable()), hidden))).toBe('secret');
       expect(classifySensitivity('box', z.map(z.boolean(), hidden))).toBe('secret');
       expect(classifySensitivity('box', z.map(z.boolean().transform(toSecret), z.string()))).toBe('secret');
+    });
+
+    it('a function over fixed names inside a list or an object key is not told either', () => {
+      const name = z.enum(['k']);
+      const keys = [z.tuple([name]).transform(([v]) => v), z.array(name).transform(([v]) => v), z.object({ name }).transform((v) => v.name), z.set(name).transform((v) => [...v][0]), z.string().transform(toSecret).prefault('k')];
+      for (const key of keys) expect(classifySensitivity('box', z.map(key as z.ZodType, z.string()))).toBe('secret');
+      const plain = [z.tuple([z.number(), z.number()]), z.object({ x: z.number(), kind: name }), z.array(z.string()).transform((v) => v.join()), z.date()];
+      for (const key of plain) expect(classifySensitivity('box', z.map(key as z.ZodType, z.string()))).toBe('public');
     });
 
     it('a bound on the names is no way past them, and a shared enum counts once', () => {
