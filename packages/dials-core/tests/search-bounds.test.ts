@@ -43,19 +43,30 @@ describe('a getter that answers undefined for now', () => {
   });
 });
 
-describe('one bound for the whole search', () => {
+describe('a schema met under many names', () => {
   it(
-    'counts a schema once per name it is met under',
+    'is read once per word that can begin a secret name',
     () => {
       const key = z.enum(names(3000));
-      const schema = z.record(key, z.record(key, z.record(key, z.string())));
-      const { value, ms } = timed(() => classifySensitivity('k', schema));
-      expect(value).toBe('secret');
+      const { value, ms } = timed(() => classifySensitivity('k', z.record(key, z.record(key, z.record(key, z.string())))));
+      expect(value).toBe('public');
       expect(ms).toBeLessThan(SOON);
     },
     SOON * 2,
   );
 
+  it('still finds a secret name that begins above it', () => {
+    const tail = z.object({ key: z.string() });
+    const many = Object.fromEntries(names(50, 'field').map((field) => [field, tail]));
+    for (const prefix of ['api', 'access', 'private']) {
+      expect(classifySensitivity('k', z.object({ ...many, [prefix]: tail }))).toBe('secret');
+      expect(classifySensitivity('k', z.object({ [prefix]: tail, ...many }))).toBe('secret');
+    }
+    expect(classifySensitivity('k', z.object(many))).toBe('public');
+  });
+});
+
+describe('one bound for the whole search', () => {
   it(
     'covers records whose keys are built afresh, each within the bound of one',
     () => {
@@ -71,26 +82,33 @@ describe('one bound for the whole search', () => {
   it(
     'counts the names a union repeats',
     () => {
+      // 2,000 options of 1,000 names each: two million names gone through, under the bound on schemas.
       const shared = z.enum(names(1000));
-      const key = z.union(Array.from({ length: 20_000 }, () => z.union([shared, shared])) as [z.ZodType, z.ZodType]);
-      const { value, ms } = timed(() => classifySensitivity('k', z.record(key as z.ZodString, z.string())));
-      expect(value).toBe('secret');
-      expect(ms).toBeLessThan(SOON);
+      const key = z.union(Array.from({ length: 2000 }, () => z.union([shared, shared])) as [z.ZodType, z.ZodType]);
+      expect(classifySensitivity('k', z.record(key as z.ZodString, z.string()))).toBe('secret');
     },
-    SOON * 2,
+    SOON,
   );
 
-  it('reads the names of a key schema once for every map that uses it', () => {
-    const key = z.enum(names(2000));
-    const schema = z.object(Object.fromEntries(names(200, 'field').map((field) => [field, z.map(key, z.string())])));
-    const { value, ms } = timed(() => classifySensitivity('k', schema));
-    expect(value).toBe('public');
-    expect(ms).toBeLessThan(SOON);
-  });
+  it(
+    'reads the names of a key schema once for every map that uses it',
+    () => {
+      // Read once, this key schema costs 40,000; read for each of the 50 maps, twice the bound.
+      const shared = z.enum(names(100));
+      const key = z.union(Array.from({ length: 400 }, () => z.union([shared, shared])) as [z.ZodType, z.ZodType]);
+      const schema = z.object(Object.fromEntries(names(50, 'field').map((field) => [field, z.map(key, z.string())])));
+      expect(classifySensitivity('k', schema)).toBe('public');
+    },
+    SOON,
+  );
 
-  it('leaves a large ordinary schema public', () => {
-    const row = z.object(Object.fromEntries(names(30, 'field').map((field) => [field, z.string().optional()])));
-    expect(classifySensitivity('k', z.record(z.enum(names(2000)), row))).toBe('public');
-    expect(classifySensitivity('k', z.record(z.enum(names(5000)), z.object({ host: z.string(), port: z.number() })))).toBe('public');
-  });
+  it(
+    'leaves a large ordinary schema public',
+    () => {
+      const row = z.object(Object.fromEntries(names(30, 'field').map((field) => [field, z.string().optional()])));
+      expect(classifySensitivity('k', z.record(z.enum(names(2000)), row))).toBe('public');
+      expect(classifySensitivity('k', z.record(z.enum(names(5000)), z.object({ host: z.string(), port: z.number() })))).toBe('public');
+    },
+    SOON,
+  );
 });

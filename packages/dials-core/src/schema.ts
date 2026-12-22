@@ -9,12 +9,13 @@
 import { z } from 'zod';
 import { unwrapZodSchema } from '@zodal/core';
 import type { MergeStrategy, Sensitivity } from './model.js';
-import { normalizeKey, secretByName } from './names.js';
+import { normalizeKey, secretByName, secretPrefix } from './names.js';
 
 /** Get the field map of a Zod object schema. Prefers `_zod.def.shape` (the workspace Zod-v4 rule),
  *  falling back to the public `.shape`. Zod copies an object on the first read of its shape and keeps
  *  the copy, so while a field is not there yet (a getter that answers `undefined`) the read is undone:
- *  the next one asks the object again. */
+ *  the next one asks the object again. Not undone: the copy Zod takes of a parent's shape when an
+ *  object derived from it (`.extend()`, `.pick()`, `.partial()`…) is read. */
 export function getObjectShape(schema: z.ZodObject<z.ZodRawShape>): Record<string, z.ZodType> {
   const anySchema = schema as unknown as {
     shape?: Record<string, z.ZodType>;
@@ -142,11 +143,11 @@ const MAX_SCHEMAS = 20_000;
 
 /**
  * What one search may do before calling the setting secret, in schemas read and names handled. The
- * bounds above are per chain, per schema and per key schema: a schema met under many names, or keys
- * built afresh at every record, need one that covers the whole search.
+ * bounds above are per chain, per schema and per key schema: records built afresh at every turn need
+ * one that covers the whole search.
  */
 const MAX_WORK = 1_000_000;
-/** What reading one key schema takes of it: a schema built for the occasion stays in memory, far larger than a name. */
+/** What reading one schema takes of it: a schema built for the occasion stays in memory, far larger than a name. */
 const SCHEMA_WORK = 20;
 
 /** What a key can be besides the names found: nothing, any text, or what a function makes of fixed names (not known without running it). */
@@ -192,16 +193,16 @@ function readKeyNames(keyType: z.ZodType, search: Search): (KeyNames & { listed:
   let endless = false;
   let listed = true;
 
-  /** The keys `schema` lets through when `given` is what may reach it, paid for: whoever asked goes through them. */
+  /** {@link walk}, paid for: whoever asked goes through the names, also those of a schema met before. */
   const visit = (schema: unknown, given: OtherKeys, depth: number): KeyNames => {
-    const found = read(schema, given, depth);
+    const found = walk(schema, given, depth);
     if (spend(search, found.names.size + 1)) return found;
     endless = true;
     return { names: new Set(), others: 'computed' };
   };
 
-  /** {@link visit}, besides names already counted. */
-  const read = (schema: unknown, given: OtherKeys, depth: number): KeyNames => {
+  /** The keys `schema` lets through when `given` is what may reach it. */
+  const walk = (schema: unknown, given: OtherKeys, depth: number): KeyNames => {
     if (!isSchema(schema)) return { names: new Set(), others: given };
     const known = done.get(schema) ?? {};
     if (known[given]) return known[given];
@@ -359,10 +360,10 @@ const lastWord = (path: string): string => normalizeKey(path).trim().split(' ').
  * what it holds. What cannot be read counts as secret. The fail-safe basis for masking the whole value.
  */
 function containsSecret(field: z.ZodType, path: string, byName: boolean): boolean {
-  // Depth first, so a schema without a bottom is found out early, however wide it is. A schema met
-  // again under the same last word holds nothing new: a secret name spans two words at most, so the
-  // last word is all of the path a child needs. Only the first meeting counts as nesting: a schema
-  // that refers to itself under many names is not a deep one.
+  // Depth first, so a schema without a bottom is found out early, however wide it is. A secret name
+  // spans two words at most and few words can begin one ({@link secretPrefix}), so a schema met again
+  // under the same one holds nothing new, however many names lead to it. Only the first meeting counts
+  // as nesting: a schema that refers to itself under many names is not a deep one.
   const stack: { node: unknown; at: string; byName: boolean; nesting: number }[] = [{ node: field, at: path, byName, nesting: 0 }];
   const seen = new Map<z.ZodType, Set<string>>();
   const search: Search = { work: MAX_WORK, keys: new Map() };
@@ -372,14 +373,16 @@ function containsSecret(field: z.ZodType, path: string, byName: boolean): boolea
     const declared = declaredSensitivity(node);
     const judged = next.byName && declared !== 'public';
     if (declared === 'secret' || (judged && secretByName(at))) return true;
-    const as = `${judged} ${lastWord(at)}`;
+    const above = lastWord(at);
+    const as = `${judged} ${secretPrefix(above)}`;
     for (const layer of metaLayers(node) ?? []) {
-      const met = seen.get(layer) ?? new Set();
+      const known = seen.get(layer);
+      if (!spend(search, known ? 1 : SCHEMA_WORK)) return true;
+      const met = known ?? new Set<string>();
       if (met.has(as)) continue;
       seen.set(layer, met.add(as));
       const children = childrenOf(layer, search);
       if (!spend(search, children.length)) return true;
-      const above = lastWord(at);
       for (const [key, child] of children) stack.push({ node: child, at: key === undefined ? at : `${above}.${key}`, byName: judged, nesting: nesting + (met.size === 1 ? 1 : 0) });
     }
   }
