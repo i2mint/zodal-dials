@@ -128,8 +128,8 @@ export function declaredSensitivity(field: z.ZodType): Sensitivity | undefined {
   return strictest;
 }
 
-/** Containers looked into before calling the setting secret (a `z.lazy` that builds a new schema each time). */
-const MAX_CONTAINERS = 2_000;
+/** Different containers looked into before calling the setting secret (a `z.lazy` that builds a new schema each time). */
+const MAX_CONTAINERS = 500;
 
 /** What a container holds under a key of its own: an object's fields, a record's fixed keys. */
 function namedChildren(container: z.ZodType): [string, z.ZodType][] {
@@ -169,7 +169,7 @@ function containsSecret(field: z.ZodType, path: string, byName: boolean): boolea
       seen.set(layer, met.add(as));
       const named = namedChildren(layer);
       const unnamed = unnamedChildren(layer);
-      if (named.length + unnamed.length && ++containers > MAX_CONTAINERS) return true;
+      if (met.size === 1 && named.length + unnamed.length && ++containers > MAX_CONTAINERS) return true;
       for (const [key, child] of named) {
         const name = `${at}.${key}`;
         if (judged && secretByName(name) && declaredSensitivity(child) !== 'public') return true;
