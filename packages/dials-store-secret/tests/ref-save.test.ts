@@ -53,4 +53,28 @@ describe('saving back what was loaded', () => {
     expect(config.kept()).toEqual({ theme: 'x' });
     expect(await revealSetting(secrets, 'apiKey')).toBe('REAL');
   });
+
+  it('refuses a ref with a new value merged into it, moved, or nested, and writes nothing', async () => {
+    const { store, secrets, config } = await saved();
+    const loaded = await store.load();
+    const ref = loaded.apiKey as object;
+    const bad: Layer[] = [
+      { apiKey: { ...ref, token: 'NEW' } as never },
+      { other: ref as never },
+      { theme: 'z', nested: { token: ref } as never },
+    ];
+    for (const layer of bad) {
+      await expect(store.save!({ theme: 'changed', ...layer })).rejects.toThrow('SecretRef');
+    }
+    expect(await revealSetting(secrets, 'apiKey')).toBe('REAL');
+    expect(config.kept()).toEqual({ theme: 'light' });
+  });
+
+  it('keeps a config value of a key that stopped being secret', async () => {
+    const { secrets, config } = await saved();
+    await config.store.save!({ apiKey: 'PUB' });
+    const later = createSensitiveSettingsProvider({ config: config.store, secrets, sensitivityFor: () => 'public' });
+    await later.save!(await later.load());
+    expect(config.kept()).toEqual({ apiKey: 'PUB' });
+  });
 });
