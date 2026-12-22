@@ -162,7 +162,9 @@ const lastWord = (path: string): string => normalizeKey(path).trim().split(' ').
  */
 function containsSecret(field: z.ZodType, path: string, byName: boolean): boolean {
   // Depth first, so a schema without a bottom is found out early, however wide it is. A schema met
-  // again under the same last word holds nothing new: a secret name spans two words at most.
+  // again under the same last word holds nothing new: a secret name spans two words at most, so the
+  // last word is all of the path a child needs. Only the first meeting counts as nesting: a schema
+  // that refers to itself under many names is not a deep one.
   const stack: { node: unknown; at: string; byName: boolean; nesting: number }[] = [{ node: field, at: path, byName, nesting: 0 }];
   const seen = new Map<z.ZodType, Set<string>>();
   for (let next = stack.pop(); next; next = stack.pop()) {
@@ -176,7 +178,7 @@ function containsSecret(field: z.ZodType, path: string, byName: boolean): boolea
       const met = seen.get(layer) ?? new Set();
       if (met.has(as)) continue;
       seen.set(layer, met.add(as));
-      for (const [key, child] of childrenOf(layer)) stack.push({ node: child, at: key === undefined ? at : `${at}.${key}`, byName: judged, nesting: nesting + 1 });
+      for (const [key, child] of childrenOf(layer)) stack.push({ node: child, at: key === undefined ? at : `${lastWord(at)}.${key}`, byName: judged, nesting: nesting + (met.size === 1 ? 1 : 0) });
     }
   }
   return false;

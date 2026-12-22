@@ -370,6 +370,21 @@ describe('the search for a nested secret reaches every container and always ends
     expect(classifySensitivity('tree', loop)).toBe('secret');
   });
 
+  it('a wide schema that refers to itself under many names is not a deep one', () => {
+    const expr: z.ZodType = z.lazy(() => union);
+    const kinds = Array.from({ length: 60 }, (_, i) => z.object({ [`left_${i}`]: expr, [`right_${i}`]: expr, [`body_${i}`]: z.array(expr), [`cond_${i}`]: expr }));
+    const union = z.union(kinds as unknown as [z.ZodType, z.ZodType]);
+    expect(classifySensitivity('formula', expr)).toBe('public');
+    const node: z.ZodType = z.lazy(() => z.object(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`f_${i}`, node.optional()]))));
+    expect(classifySensitivity('tree', node)).toBe('public');
+  });
+
+  it('a space around a key does not hide a secret name split over two levels', () => {
+    const shared = z.object({ key: z.string() });
+    expect(classifySensitivity('box', z.object({ api: shared, 'api ': shared }))).toBe('secret');
+    expect(classifySensitivity('box', z.object({ 'api ': shared }))).toBe('secret');
+  });
+
   it('a schema built afresh at every turn ends, on the safe side', () => {
     const fresh = (): z.ZodType => z.lazy(() => z.object(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, fresh()]))));
     expect(classifySensitivity('tree', fresh())).toBe('secret');
