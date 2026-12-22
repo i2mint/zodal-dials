@@ -36,3 +36,6 @@ export { createVanillaSettingsRegistry, widgetIs } from './registry.js';
 export { renderField, renderSettingsPanel } from './panel.js';
 export { showsSearch, DEFAULT_SEARCH_THRESHOLD } from '@zodal/dials-ui';
 export type { RenderOptions } from './panel.js';
+
+export { renderConflictList, DEFAULT_CONFLICT_MESSAGES } from './conflicts.js';
+export type { ConflictHandlers, ConflictListView, ConflictMessages } from './conflicts.js';
