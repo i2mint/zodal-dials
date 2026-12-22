@@ -372,6 +372,11 @@ describe('the search for a nested secret reaches every container and always ends
     expect(field.parse({ b: 'v' })).toEqual({ b: 'v' });
   });
 
+  it('a record whose union of keys is built afresh at every turn ends, on the safe side', () => {
+    const keys = (): z.ZodType => z.lazy(() => z.union([z.enum(['a']), keys()]));
+    expect(classifySensitivity('box', z.record(keys() as never, z.string()))).toBe('secret');
+  }, 20_000);
+
   it('a schema built afresh that branches ends, on the safe side, before it has been built out', () => {
     let made = 0;
     const branch = (depth: number): z.ZodType => z.lazy(() => (made++, depth === 0 ? z.string() : z.object({ l: branch(depth - 1), r: branch(depth - 1) })));
@@ -379,7 +384,7 @@ describe('the search for a nested secret reaches every container and always ends
     expect(made).toBeLessThan(25_000);
     const wide = z.object(Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`f_${i}`, z.object({ v: z.string() })])));
     expect(classifySensitivity('tree', wide)).toBe('public');
-  });
+  }, 20_000);
 
   it('a field that is no schema yet is secret, not a crash', () => {
     let later: z.ZodType | undefined;

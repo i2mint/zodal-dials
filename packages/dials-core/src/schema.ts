@@ -140,6 +140,7 @@ function recordKeys(keyType: z.ZodType): { names: string[]; open: boolean } {
   let open = false;
   const options = new Set<z.ZodType>([keyType]);
   for (const option of options) {
+    if (options.size > MAX_SCHEMAS) return { names: [...names], open: true }; // the search meets the same keys, and ends there
     const layers = metaLayers(option) ?? [];
     const fixed = layers.map(valuesOf).find((values) => values !== undefined);
     const nested = layers.flatMap((layer) => (defOf(layer).type === 'union' ? (defOf(layer).options as unknown[]) : [])).filter(isSchema);
