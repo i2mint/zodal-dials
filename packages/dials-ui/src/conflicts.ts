@@ -9,7 +9,7 @@
  * `resolveConflicts`, so the list never calls settled what applying would refuse.
  */
 
-import { concealSecrets, isSecretRef, resolveConflicts } from '@zodal/dials-core';
+import { concealSecrets, isSecretRef, makeSecretRef, resolveConflicts } from '@zodal/dials-core';
 import type { CombineConflict, CombineResult, ConflictChoice, Sensitivity, SettingKey, SettingValue } from '@zodal/dials-core';
 import { humanizeFieldName } from '@zodal/core';
 import { formatValue, optionLabel } from './display.js';
@@ -83,7 +83,8 @@ export interface ConflictListOptions {
   fields?: ReadonlyArray<SettingFieldConfig | LeafFieldConfig>;
   /**
    * How sensitive a setting is, by its dotted key: pass `dials.sensitivityFor`, as to `combine`. It also judges a key no
-   * field names (an `apiKey` in a `z.any()` setting). What it or `fields` calls secret is masked.
+   * field names (an `apiKey` in a `z.any()` setting). What it or `fields` calls secret is masked,
+   * and so is a value that is no plain data (a `Map`, a `File`): what is in it cannot be told.
    */
   sensitivityFor?: (key: SettingKey) => Sensitivity;
   /** A value as text, instead of the default; `undefined` leaves it to the default. What is masked in the list is masked for it, in the value and in the conflict; it is not asked for a `SecretRef` alone. */
@@ -134,14 +135,20 @@ function progressOf(rows: ConflictRow[]): ConflictProgress {
 
 function toRow(conflict: CombineConflict, answer: ConflictChoice, options: ConflictListOptions, sensitivityFor: ReturnType<typeof sensitivityFrom>): ConflictRow {
   const { path } = conflict;
-  const conceal = (value: SettingValue): SettingValue => (sensitivityFor ? concealSecrets(value, sensitivityFor, { path }) : value);
+  const conceal = (value: SettingValue, by = sensitivityFor): SettingValue => {
+    try {
+      return by ? concealSecrets(value, by, { path }) : value;
+    } catch {
+      return makeSecretRef(conflict.key, true); // it cannot be read, so not what is in it either
+    }
+  };
   const shown = { ...conflict, a: conceal(conflict.a), b: conceal(conflict.b) };
   const refused = answer === undefined ? undefined : refusalOf(conflict, answer);
   const typed = typeof answer === 'object' && refused === undefined;
   const values = [shown.a, shown.b];
   // A `SecretRef` on a side says that a secret goes here, not which part of an object is one: a value typed for it is hidden whole.
   const secretHere = conflict.masked || isSecretRef(conflict.a) || isSecretRef(conflict.b);
-  if (typed) values.push(secretHere ? concealSecrets(answer.value, () => 'secret', { path }) : conceal(answer.value));
+  if (typed) values.push(conceal(answer.value, secretHere ? () => 'secret' : sensitivityFor));
   const [aText, bText, typedText] = textsOf(values, shown, fieldAt(path, options.fields), options);
 
   const side = (name: ConflictSide, source: string, text: string): ConflictSideView => {
@@ -236,7 +243,7 @@ function inFull(value: unknown, inside: readonly unknown[] = []): string {
     if (value instanceof Set) return named(`{${[...value].map(write).join(',')}}`);
     const numbers = numbersIn(value);
     if (numbers !== undefined) return named(`[${numbers}]`);
-    const body = `{${Object.entries(fileFacts(value) ?? value).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
+    const body = `{${Object.entries({ ...fileFacts(value), ...value }).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
     const proto: unknown = Object.getPrototypeOf(value);
     if (proto === null || proto === Object.prototype) return body;
     const own = String(value); // a `URL`, a `RegExp`: it says what it is
