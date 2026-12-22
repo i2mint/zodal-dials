@@ -109,7 +109,8 @@ const unique = (values: string[]): string[] => [...new Set(values)];
  *
  * Paths are dotted: a key that contains a dot is ambiguous in `path`, so use `segments`. A secret
  * is judged by what the host would judge: the whole dotted `prefix` as a key, and each group's name
- * and `.meta()` (a declared `public` beats a secret-looking name, as it does for the host).
+ * and `.meta()` (a leaf or group that declares itself `public` is not judged by its own name; what it
+ * holds still is, which is stricter than the host).
  */
 export function describeLeaves(schema: z.ZodType, options: DescribeLeavesOptions = {}): LeafFieldConfig[] {
   const root = unwrapObjectSchema(schema);

@@ -316,6 +316,33 @@ describe('the search for a nested secret reaches every container and always ends
     const literals = Array.from({ length: 5_000 }, (_, i) => z.literal(`v${i}`));
     expect(classifySensitivity('box', z.union(literals))).toBe('public');
     expect(classifySensitivity('box', z.object(Object.fromEntries(literals.map((l, i) => [`f${i}`, l]))))).toBe('public');
+    const many = (n: number, make: () => z.ZodType) => z.object(Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}`, make()])));
+    expect(classifySensitivity('box', many(1_000, () => z.array(z.string())))).toBe('public');
+    expect(classifySensitivity('box', many(1_000, () => z.object({ fg: z.string(), bg: z.array(z.object({ x: z.number() })) })))).toBe('public');
+  });
+
+  it('a schema shared by two keys is judged under both, whatever separators the keys hold', () => {
+    const shared = z.object({ key: z.string() });
+    for (const inner of ['_', '', '-', 'a.'] as const) {
+      const last = inner === 'a.' ? 'api.' : inner;
+      const box = z.object({ x: z.object({ [inner]: shared }), api: z.object({ [last]: shared }) });
+      expect(classifySensitivity('box', box)).toBe('secret');
+    }
+  });
+
+  it("a record's fixed keys are names, partial and lazy ones too, and its value is judged under them only", () => {
+    const keys = z.enum(['apiKey', 'host']);
+    expect(classifySensitivity('box', z.partialRecord(keys, z.string()))).toBe('secret');
+    expect(classifySensitivity('box', z.partialRecord(z.literal('password'), z.string()))).toBe('secret');
+    expect(classifySensitivity('box', z.record(z.lazy(() => keys) as never, z.string()))).toBe('secret');
+    expect(classifySensitivity('box', z.partialRecord(z.enum(['host', 'port']), z.string()))).toBe('public');
+    const github = z.object({ key: z.string() });
+    expect(classifySensitivity('api', z.record(z.enum(['github']), github))).toBe(classifySensitivity('api', z.object({ github })));
+  });
+
+  it('a field that is no schema yet is secret, not a crash', () => {
+    let later: z.ZodType | undefined;
+    expect(classifySensitivity('box', z.lazy(() => z.object({ a: later as z.ZodType })))).toBe('secret');
   });
 
   it('a z.lazy that cannot be read yet is secret, and still works once it can', () => {

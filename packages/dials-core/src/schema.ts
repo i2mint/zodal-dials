@@ -9,7 +9,7 @@
 import { z } from 'zod';
 import { unwrapZodSchema } from '@zodal/core';
 import type { MergeStrategy, Sensitivity } from './model.js';
-import { secretByName } from './names.js';
+import { normalizeKey, secretByName } from './names.js';
 
 /** Get the field map of a Zod object schema. Prefers `_zod.def.shape` (the workspace Zod-v4 rule),
  *  falling back to the public `.shape`. */
@@ -128,54 +128,55 @@ export function declaredSensitivity(field: z.ZodType): Sensitivity | undefined {
   return strictest;
 }
 
-/** Different containers looked into before calling the setting secret (a `z.lazy` that builds a new schema each time). */
-const MAX_CONTAINERS = 500;
+/** Different containers nested in one another before calling the setting secret (a schema that builds itself afresh at every turn has no bottom). */
+const MAX_NESTING = 500;
 
-/** What a container holds under a key of its own: an object's fields, a record's fixed keys. */
-function namedChildren(container: z.ZodType): [string, z.ZodType][] {
-  if (container instanceof z.ZodObject) return Object.entries(getObjectShape(container));
-  const { type, keyType, valueType } = defOf(container);
-  if (type !== 'record' || !isSchema(keyType) || !isSchema(valueType)) return [];
-  const keys = (keyType as unknown as { _zod: { values?: Iterable<unknown> } })._zod.values ?? [];
-  return [...keys].map((key) => [String(key), valueType]);
+/** The keys a record's key schema fixes: an enum's or a literal's values, or `undefined` (any string). */
+function fixedKeys(keyType: z.ZodType): unknown[] | undefined {
+  for (const layer of metaLayers(keyType) ?? []) {
+    // `z.partialRecord` empties `_zod.values`: read the definition then
+    const { entries, values } = defOf(layer) as { entries?: Record<string, unknown>; values?: Iterable<unknown> };
+    const keys = (layer as unknown as { _zod: { values?: Iterable<unknown> } })._zod.values ?? (entries ? Object.values(entries) : values);
+    if (keys) return [...keys];
+  }
+  return undefined;
 }
 
-/** What it holds without one: elements, values, tuple items, options, both sides of an intersection, an object's catchall, a template's parts. */
-function unnamedChildren(container: z.ZodType): z.ZodType[] {
+/** What a container holds: `[key, schema]` for an object's fields and a record's fixed keys, `[undefined, schema]` for the rest (elements, values, tuple items, options, both sides of an intersection, a catchall, a template's parts). */
+function childrenOf(container: z.ZodType): [string | undefined, unknown][] {
   const def = defOf(container);
-  return [def.element, def.keyType, def.valueType, def.items, def.rest, def.options, def.left, def.right, def.catchall, def.parts].flat().filter(isSchema);
+  const keys = def.type === 'record' && isSchema(def.keyType) ? fixedKeys(def.keyType) : undefined;
+  const named: [string, unknown][] = container instanceof z.ZodObject ? Object.entries(getObjectShape(container)) : (keys ?? []).map((key) => [String(key), def.valueType]);
+  const unnamed = [def.element, def.keyType, keys ? undefined : def.valueType, def.items, def.rest, def.options, def.left, def.right, def.catchall, def.parts].flat().filter(isSchema);
+  return [...named, ...unnamed.map((child): [undefined, unknown] => [undefined, child])];
 }
+
+/** The last word of a dotted path. */
+const lastWord = (path: string): string => normalizeKey(path).trim().split(' ').pop()!;
 
 /**
  * Whether a (possibly nested) schema holds a secret: a declared one, or, with `byName`, a field with
  * a secret name. A nested name is judged by its dotted path from `path`, so `api` > `key` is what the
  * flat key `api.key` would be; a field that declares itself `public` is not judged by name, nor is
- * what it holds. The fail-safe basis for masking the whole value.
+ * what it holds. What cannot be read counts as secret. The fail-safe basis for masking the whole value.
  */
 function containsSecret(field: z.ZodType, path: string, byName: boolean): boolean {
-  // Breadth first, so no nesting is too deep. A schema met again under the same last key holds nothing
-  // new: a secret name spans two words at most.
-  const queue: { node: z.ZodType; at: string; byName: boolean }[] = [{ node: field, at: path, byName }];
+  // Depth first, so a schema without a bottom is found out early, however wide it is. A schema met
+  // again under the same last word holds nothing new: a secret name spans two words at most.
+  const stack: { node: unknown; at: string; byName: boolean; nesting: number }[] = [{ node: field, at: path, byName, nesting: 0 }];
   const seen = new Map<z.ZodType, Set<string>>();
-  let containers = 0;
-  for (const { node, at, byName } of queue) {
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    const { node, at, nesting } = next;
+    if (!isSchema(node) || nesting > MAX_NESTING) return true;
     const declared = declaredSensitivity(node);
-    if (declared === 'secret') return true;
-    const judged = byName && declared !== 'public';
-    const as = `${judged} ${at.slice(at.lastIndexOf('.') + 1)}`;
+    const judged = next.byName && declared !== 'public';
+    if (declared === 'secret' || (judged && secretByName(at))) return true;
+    const as = `${judged} ${lastWord(at)}`;
     for (const layer of metaLayers(node) ?? []) {
       const met = seen.get(layer) ?? new Set();
       if (met.has(as)) continue;
       seen.set(layer, met.add(as));
-      const named = namedChildren(layer);
-      const unnamed = unnamedChildren(layer);
-      if (met.size === 1 && named.length + unnamed.length && ++containers > MAX_CONTAINERS) return true;
-      for (const [key, child] of named) {
-        const name = `${at}.${key}`;
-        if (judged && secretByName(name) && declaredSensitivity(child) !== 'public') return true;
-        queue.push({ node: child, at: name, byName: judged });
-      }
-      for (const child of unnamed) queue.push({ node: child, at, byName: judged });
+      for (const [key, child] of childrenOf(layer)) stack.push({ node: child, at: key === undefined ? at : `${at}.${key}`, byName: judged, nesting: nesting + 1 });
     }
   }
   return false;
