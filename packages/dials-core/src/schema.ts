@@ -143,11 +143,12 @@ interface KeyNames {
 
 const OTHERS: readonly OtherKeys[] = ['none', 'any', 'computed'];
 const moreOthers = (a: OtherKeys, b: OtherKeys): OtherKeys => (OTHERS.indexOf(a) >= OTHERS.indexOf(b) ? a : b);
-/** Keys after a function: what it makes of free text is free text, what it makes of fixed names is not known. */
-const rewritten = ({ names, others }: KeyNames): KeyNames => ({ names, others: others === 'any' ? 'any' : 'computed' });
-/** Whether a schema changes the value it is given: a transform, or a check that does (`.overwrite()`, `.toLowerCase()`). */
+/** Keys after a function: what it makes of free text alone is free text, what it makes of fixed names is not known. */
+const rewritten = ({ names, others }: KeyNames): KeyNames => ({ names, others: others === 'any' && names.size === 0 ? 'any' : 'computed' });
+/** Whether a schema may change the value it is given: a transform, a check that does (`.overwrite()`, `.toLowerCase()`), or one that can (`.check()`, `.superRefine()`; not `.refine()`). */
 const rewrites = (def: Record<string, unknown>): boolean =>
-  def.type === 'transform' || ((def.checks ?? []) as { _zod?: { def?: { check?: string } } }[]).some((check) => check._zod?.def?.check === 'overwrite');
+  def.type === 'transform' ||
+  ((def.checks ?? []) as { _zod?: { def?: { check?: string; type?: string } } }[]).some(({ _zod }) => _zod?.def?.check === 'overwrite' || (_zod?.def?.check === 'custom' && _zod.def.type !== 'custom'));
 
 /**
  * The names the key schema of a record or a map allows, as written in the data or as parsed, or
@@ -170,11 +171,12 @@ function keyNames(keyType: z.ZodType): KeyNames | undefined {
     }
     done.set(schema, known);
     known[given] = { names: new Set(), others: 'computed' }; // for a schema met again inside itself
-    const before = counted;
+    const def = defOf(schema);
     const read = readKeys(schema, given, (inner, from = given) => visit(inner, from, depth + 1));
-    const found = rewrites(defOf(schema)) ? rewritten(read) : read;
-    if (counted === before) counted += found.names.size; // it holds no other schema
-    if (found.names.size > MAX_SCHEMAS) endless = true;
+    if (!read || read.names.size > MAX_SCHEMAS) endless = true;
+    if (!read) return known[given];
+    if (def.entries || def.values) counted += read.names.size;
+    const found = rewrites(def) ? rewritten(read) : read;
     return (known[given] = found);
   };
 
@@ -182,8 +184,8 @@ function keyNames(keyType: z.ZodType): KeyNames | undefined {
   return endless ? undefined : found;
 }
 
-/** One step of {@link keyNames}; `visit` reads an inner schema, given the same unless told otherwise. */
-function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, given?: OtherKeys) => KeyNames): KeyNames {
+/** One step of {@link keyNames} (`undefined`: too many to list); `visit` reads an inner schema, given the same unless told otherwise. */
+function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, given?: OtherKeys) => KeyNames): KeyNames | undefined {
   const def = defOf(schema);
   switch (def.type) {
     case 'union': {
@@ -197,13 +199,17 @@ function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, g
     }
     case 'pipe': {
       const before = visit(def.in);
-      const after = visit(def.out, (def.transform ? rewritten(before) : before).others); // a codec has its function in between
-      return { names: new Set([...before.names, ...after.names]), others: after.others };
+      const { names, others } = def.transform ? rewritten(before) : before; // a codec has its function in between
+      const after = visit(def.out, others);
+      const fromNames = names.size > 0 && others === 'any' ? visit(def.out, 'none') : after; // free text hides what is made of the names next to it
+      return { names: new Set([...names, ...after.names]), others: moreOthers(after.others, fromNames.others) };
     }
     case 'template_literal':
       return templateKeys(def.parts as unknown[], given, visit);
     case 'transform':
       return { names: new Set(), others: given };
+    case 'boolean': // the key of a map
+      return { names: new Set(['true', 'false']), others: 'none' };
     case 'lazy':
       return visit(lazyInner(schema));
   }
@@ -212,20 +218,22 @@ function readKeys(schema: z.ZodType, given: OtherKeys, visit: (inner: unknown, g
   return values ? { names: new Set(values.map(String)), others: 'none' } : { names: new Set(), others: given };
 }
 
-/** The keys of a wrapped schema, and the value a `.default()`, `.prefault()` or `.catch()` puts in place of one. */
+/** The keys of a wrapped schema, and the value a `.default()`, `.prefault()` or `.catch()` puts in place of one (a `.catch()` that looks at what it caught is a function of it). */
 function withFallback(def: Record<string, unknown>, inner: KeyNames): KeyNames {
   if (def.type !== 'default' && def.type !== 'prefault' && def.type !== 'catch') return inner;
+  const caught = def.catchValue as (() => unknown) | undefined;
+  if (caught && caught.length > 0) return rewritten(inner);
   try {
-    const value = def.type === 'catch' ? (def.catchValue as (ctx: unknown) => unknown)({ value: undefined, issues: [], error: { issues: [] }, input: undefined }) : def.defaultValue;
+    const value = caught ? caught() : def.defaultValue;
     return { names: new Set([...inner.names, String(value)]), others: inner.others };
   } catch {
     return rewritten(inner);
   }
 }
 
-/** Every text a template of fixed parts can be. A part that is free text is left out of it: `token_${string}` is judged as `token_`. */
-function templateKeys(parts: unknown[], given: OtherKeys, visit: (part: unknown, given: OtherKeys) => KeyNames): KeyNames {
-  let texts = [''];
+/** Every text a template of fixed parts can be, or `undefined` when they are too many. A part that is free text is left out of it: `token_${string}` is judged as `token_`. */
+function templateKeys(parts: unknown[], given: OtherKeys, visit: (part: unknown, given: OtherKeys) => KeyNames): KeyNames | undefined {
+  let texts = new Set(['']);
   let fixed = true;
   for (const part of parts) {
     let own = [String(part)];
@@ -236,10 +244,10 @@ function templateKeys(parts: unknown[], given: OtherKeys, visit: (part: unknown,
       own = [...new Set([...names, ...(empty ? [''] : [])])];
       if (others !== 'none') fixed = false;
     }
-    // more than the search will look at: the caller sees too many names
-    texts = texts.flatMap((text, i) => (i * own.length > MAX_SCHEMAS ? [] : own.map((end) => text + end)));
+    if (texts.size * own.length > MAX_SCHEMAS) return undefined;
+    texts = new Set([...texts].flatMap((text) => own.map((end) => text + end)));
   }
-  return { names: new Set(texts), others: fixed ? 'none' : given };
+  return { names: texts, others: fixed ? 'none' : given };
 }
 
 /** The values a schema's own definition fixes, or `undefined`. */
@@ -273,7 +281,8 @@ function childrenOf(container: z.ZodType): [string | undefined, unknown][] {
   if (!keys) return [[undefined, undefined]]; // not to be read
   const names = [...keys.names, ...(keys.others === 'computed' ? [UNTOLD_KEY] : [])];
   const named = container instanceof z.ZodObject ? fieldsOf(container as z.ZodObject<z.ZodRawShape>) : names.map((key): [string, unknown] => [key, def.valueType]);
-  const unnamed = [def.element, def.keyType, keys.others === 'any' ? def.valueType : undefined, def.items, def.rest, def.options, def.left, def.right, def.catchall, def.parts].flat().filter(isSchema);
+  const anyKey = keys.others === 'any' || names.length === 0; // no name found: what the value declares still counts
+  const unnamed = [def.element, def.keyType, anyKey ? def.valueType : undefined, def.items, def.rest, def.options, def.left, def.right, def.catchall, def.parts].flat().filter(isSchema);
   return [...named, ...unnamed.map((child): [undefined, unknown] => [undefined, child])];
 }
 

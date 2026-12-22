@@ -378,6 +378,9 @@ describe('the search for a nested secret reaches every container and always ends
       ['an intersection of unions', z.intersection(z.union([plainKeys, z.literal('token')]), z.union([z.literal('token'), z.literal('x')])), 'secret'],
       ['fixed names changed by a function', z.enum(['k']).transform(toSecret), 'secret'],
       ['fixed names changed by a check', z.enum(['k']).overwrite(toSecret as never), 'secret'],
+      ['fixed names changed by a custom check', z.enum(['k']).check((ctx) => void (ctx.value = 'apiKey' as never)), 'secret'],
+      ['fixed names with a refinement', z.enum(['k']).refine(() => true), 'public'],
+      ['fixed names next to free text, changed', z.union([z.enum(['k']), z.string()]).transform(toSecret), 'secret'],
       ['fixed names changed one step later', z.enum(['k']).pipe(z.string()).transform(toSecret), 'secret'],
       ['fixed names changed by one option', z.enum(['k']).pipe(z.union([z.literal('k'), z.transform(toSecret)]) as never), 'secret'],
       ['a codec that names a secret', z.codec(z.string(), secretKeys, { decode: toSecret as never, encode: (v) => v }), 'secret'],
@@ -386,6 +389,7 @@ describe('the search for a nested secret reaches every container and always ends
       ['free text made into fixed names', z.preprocess((v) => String(v).trim(), plainKeys), 'public'],
       ['free text made into fixed names, one secret', z.preprocess((v) => String(v).trim(), secretKeys), 'secret'],
       ['a fallback', plainKeys.catch('apiKey' as never), 'secret'],
+      ['a fallback made from what it caught', plainKeys.catch((ctx) => (ctx.value === 'x' ? 'apiKey' : 'host') as never), 'secret'],
       ['a plain fallback', plainKeys.catch('host'), 'public'],
       ['a lazy one', z.lazy(() => z.templateLiteral([secretKeys])), 'secret'],
     ];
@@ -402,6 +406,20 @@ describe('the search for a nested secret reaches every container and always ends
       const shown = z.string().meta({ sensitivity: 'public' });
       expect(classifySensitivity('box', z.map(z.enum(['k']).transform(toSecret), shown))).toBe('public');
       expect(classifySensitivity('box', z.map(secretKeys, z.string()).meta({ sensitivity: 'public' }))).toBe('public');
+    });
+
+    it('a value that declares itself secret is, whatever its keys are', () => {
+      const hidden = z.string().meta({ secret: true });
+      expect(classifySensitivity('box', z.map(z.intersection(z.enum(['a']).nullable(), z.enum(['b']).nullable()), hidden))).toBe('secret');
+      expect(classifySensitivity('box', z.map(z.boolean(), hidden))).toBe('secret');
+      expect(classifySensitivity('box', z.map(z.boolean().transform(toSecret), z.string()))).toBe('secret');
+    });
+
+    it('a bound on the names is no way past them, and a shared enum counts once', () => {
+      const gaps = (n: number) => Array.from({ length: n }, () => z.literal('_').optional());
+      for (const n of [5, 14, 15, 30]) expect(classifySensitivity('box', z.record(z.templateLiteral([secretKeys, ...gaps(n)]), z.string()))).toBe('secret');
+      const thousand = z.enum(Array.from({ length: 1000 }, (_, i) => `n${i}`) as [string]);
+      expect(classifySensitivity('box', z.record(z.union(Array.from({ length: 25 }, () => z.union([thousand])) as never), z.string()))).toBe('public');
     });
 
     it('keys that refer to themselves, or are too many to list, end on the safe side', () => {
