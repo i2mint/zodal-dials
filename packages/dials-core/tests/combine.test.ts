@@ -188,8 +188,19 @@ describe('secrets in conflicts (#57)', () => {
     expect(() => resolveConflicts(r, (c) => ({ value: c.a }))).toThrow(/would overwrite the secret/);
     expect(() => resolveConflicts(r, (c) => ({ value: { deep: [c.b] } }))).toThrow(/would overwrite the secret/);
     const ref = makeSecretRef('apiKey', true); // a side that was one already may be kept
-    const stored = combine({ llm: { apiKey: ref, model: mine } }, { llm: 'none' }, { sensitivityFor });
-    expect(resolveConflicts(stored, { llm: { value: { apiKey: ref } } }).value).toEqual({ llm: { apiKey: ref } });
+    const stored = combine({ apiKey: ref }, { apiKey: '' }, { sensitivityFor });
+    expect(resolveConflicts(stored, (c) => ({ value: c.a })).value).toEqual({ apiKey: ref });
+    const own = makeSecretRef('vault/new', true);
+    expect(resolveConflicts(r, { apiKey: { value: own } }).value).toEqual({ apiKey: own });
+  });
+
+  it('a secret shown as the very SecretRef the other side holds is still not overwritten', () => {
+    const byName = (key: string) => (/apiKey$/.test(key) ? 'secret' : 'public') as 'secret' | 'public';
+    const ref = makeSecretRef('llm.apiKey', true);
+    const r = combine({ llm: { model: 'm1', apiKey: mine } }, { llm: { model: 'm2', apiKey: ref } }, { sensitivityFor: byName, strategyFor: (path) => (path[0] === 'llm' ? 'conflict' : undefined) });
+    expect(() => resolveConflicts(r, (c) => ({ value: { ...(c.a as object), model: 'edited' } }))).toThrow(/would overwrite the secret/);
+    expect(resolveConflicts(r, { llm: 'a' }).value).toEqual({ llm: { model: 'm1', apiKey: mine } });
+    expect(resolveConflicts(r, { llm: 'b' }).value).toEqual({ llm: { model: 'm2', apiKey: ref } });
   });
 
   it('a real definition: an object with a secret field is hidden whole, its public fields too', () => {
@@ -206,6 +217,8 @@ describe('secrets in conflicts (#57)', () => {
       [new Map([['apiKey', mine]]), 1],
       [{ _tag: 'SecretRef', key: 'x', isSet: true, value: mine }, 1],
       [[{ key: mine }], 1],
+      [{ 0: { key: mine } }, 1],
+      [Object.assign(new Date(0), { apiKey: mine }), 1],
     ];
     for (const [a, b] of sides) {
       const r = combine({ api: a }, { api: b }, { sensitivityFor });

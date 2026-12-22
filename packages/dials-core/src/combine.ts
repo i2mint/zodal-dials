@@ -34,7 +34,7 @@
 
 import { deepClone, deepEqual, isPlainObject } from './util.js';
 import { isSecretRef } from './model.js';
-import type { MergeStrategy, Sensitivity, SettingKey, SettingValue } from './model.js';
+import type { MergeStrategy, SecretRef, Sensitivity, SettingKey, SettingValue } from './model.js';
 import { isMeaningfullySet, makeSecretRef } from './secrets.js';
 
 /** Whether to keep what either side has, or only what both have. */
@@ -86,7 +86,7 @@ export interface CombineConflict {
  * or sends one carries the secret: only the very object `combine` returned can still be settled by a
  * side, by the `resolveConflicts` loaded with it (not a copy, a proxy, or another build of this module).
  */
-const unmasked = new WeakMap<CombineConflict, { a: SettingValue; b: SettingValue }>();
+const unmasked = new WeakMap<CombineConflict, { a: SettingValue; b: SettingValue; /** The refs shown in place of a real value. */ standIns: readonly SecretRef[] }>();
 
 export interface CombineResult {
   /** What the sides agree on (a conflicted path is absent from it). */
@@ -151,28 +151,39 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   const conflict = (path: string[], va: SettingValue, vb: SettingValue, reason: CombineConflict['reason'] = 'different'): void => {
     const real = { a: deepClone(va), b: deepClone(vb) };
     const above = path.slice(0, -1).some((_, i) => isSecret(path.slice(0, i + 1)));
+    standIns = [];
     const shown = { a: shownAt(path, path, real.a, above), b: shownAt(path, path, real.b, above) };
     const masked = !Object.is(shown.a, real.a) || !Object.is(shown.b, real.b);
     const c: CombineConflict = { path, key: pathKey(path), ...shown, sources, reason, ...(masked ? { masked } : {}) };
-    if (masked) unmasked.set(c, real);
+    if (masked) unmasked.set(c, { ...real, standIns });
     conflicts.push(c);
   };
 
+  let standIns: SecretRef[] = [];
+  /** The ref shown in place of a real value. */
+  const standIn = (key: string, isSet: boolean): SecretRef => {
+    const ref = makeSecretRef(key, isSet);
+    standIns.push(ref);
+    return ref;
+  };
   const isSecret = (path: readonly string[]): boolean => options.sensitivityFor?.(pathKey(path)) === 'secret';
   /** `v` with a `SecretRef` in place of every secret in it; `v` itself when it holds none. `named` is `path` without list indices. */
   const shownAt = (path: readonly string[], named: readonly string[], v: SettingValue, secret = false): SettingValue => {
     if (!options.sensitivityFor) return v;
     if (isSecretRef(v)) {
-      const ref = makeSecretRef(v.key, v.isSet === true); // whatever else it carries is not shown
+      const { _tag, key, isSet, masked: _text, ...more } = v as SecretRef & Record<string, unknown>;
+      // Whatever else it carries is not shown; its own display text may be lost for the standard one.
+      if (Object.keys(more).length > 0 || typeof key !== 'string') return standIn(pathKey(path), isSet === true);
+      const ref = makeSecretRef(key, isSet === true);
       return deepEqual(ref, v) ? v : ref;
     }
     const list = Array.isArray(v);
-    const opaque = typeof v === 'object' && v !== null && !list && !isPlainObject(v) && !(v instanceof Date);
-    if (secret || opaque || isSecret(path) || (named !== path && isSecret(named))) return makeSecretRef(pathKey(path), isMeaningfullySet(v));
+    const opaque = typeof v === 'object' && v !== null && !list && !isPlainObject(v) && !(v instanceof Date && Object.keys(v).length === 0);
+    if (secret || opaque || isSecret(path) || (named !== path && isSecret(named))) return standIn(pathKey(path), isMeaningfullySet(v));
     if (!list && !isPlainObject(v)) return v;
     const items = Object.entries(v).map(([k, item]) => {
       const at = [...path, k];
-      return [k, item, shownAt(at, list ? named : named === path ? at : [...named, k], item)] as const;
+      return [k, item, shownAt(at, list || /^\d+$/.test(k) ? named : named === path ? at : [...named, k], item)] as const;
     });
     if (items.every(([, item, shown]) => Object.is(item, shown))) return v;
     const out: Record<string, unknown> | unknown[] = Array.isArray(v) ? [] : {};
@@ -260,8 +271,9 @@ function pick(c: CombineConflict, choice: Exclude<ConflictChoice, undefined> | s
     return real[side];
   }
   if (typeof choice === 'object' && choice !== null && own(choice as unknown as Record<string, unknown>, 'value')) {
-    const real = unmasked.get(c);
-    if (c.masked && refsIn(choice.value).some((ref) => ![...refsIn(real?.a), ...refsIn(real?.b)].some((kept) => deepEqual(kept, ref)))) {
+    // On a copy it is not known which of the refs shown were there before: none of them is taken.
+    const standIns = c.masked ? (unmasked.get(c)?.standIns ?? refsIn([c.a, c.b])) : [];
+    if (standIns.length > 0 && refsIn(choice.value).some((ref) => standIns.some((shown) => deepEqual(shown, ref)))) {
       throw new TypeError(`resolveConflicts: the value given for '${c.key}' holds the SecretRef shown in place of a secret, which would overwrite the secret: answer 'a' or 'b', or a real value`);
     }
     return choice.value;
