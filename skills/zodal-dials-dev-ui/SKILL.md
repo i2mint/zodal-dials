@@ -137,7 +137,7 @@ secret to a `SecretRef` even from an UNMASKED resolution.
   over the *serialized* layer, so UNSET survives); `applyLayerPatch(layer, ops)` redo/undo.
 
 **The conflict list** (two peers, `combine`): `toConflictList(result, choices, { fields, sensitivityFor })` → rows, groups,
-none/some/all per side, `open`, `canApply`; `takeSide(choices, rows, side)`; `applyConflicts(result,
+none/some/all per side, `open`, `canApply` (drawn by `renderConflictList` in `dials-ui-vanilla`, which draws the list's texts only, never `row.conflict`); `takeSide(choices, rows, side)`; `applyConflicts(result,
 choices)`. Pure; whether an answer is taken is asked of dials-core's `resolveConflicts`, never decided
 here. See `docs/combine.md`.
 

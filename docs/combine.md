@@ -91,10 +91,27 @@ if (list.canApply) save(applyConflicts(both, choices));
 - `canApply` says that every conflict has an answer, not that a typed value is valid: check that with the dials' own schema before saving.
 - Keep the result itself, not a copy, next to the choices: see [Secrets](#secrets).
 
+In plain DOM, `@zodal/dials-ui-vanilla` draws the list:
+
+```ts
+import { renderConflictList } from '@zodal/dials-ui-vanilla';
+
+const view = renderConflictList(list, {
+  onTake: (rows, side) => {
+    choices = takeSide(choices, rows, side);
+    view.update(toConflictList(both, choices, shown));
+  },
+  onApply: () => save(applyConflicts(both, choices)),
+});
+container.append(view.element);
+```
+
+It draws a radio per side, "take all from …" buttons (for the whole list, and for a setting with several rows), and Apply, disabled while a row is open. It draws only the list's texts, never `row.conflict`. A value of one's own has no field there yet: set it in `choices` and call `update`.
+
 ## Views as overlays
 
 A saved view is a **sparse layer** over the collection's default view: it holds only what it changes, and is resolved at read time with provenance (`resolve([{ scope: 'default', … }, { scope: 'view', … }])`). To bring two such views together, `combine` them first (a conflict is a key both change differently), settle, and use the result as the one view layer. The test `the view-overlay use case` in `packages/dials-core/tests/combine.test.ts` runs exactly this.
 
 ## Not here yet
 
-A renderer for the conflict list and ready-made strategies for filter expressions are the next slices: see i2mint/zodal-dials#57.
+A shadcn renderer for the conflict list and ready-made strategies for filter expressions are the next slices: see i2mint/zodal-dials#57.

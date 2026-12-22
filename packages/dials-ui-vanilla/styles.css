@@ -363,6 +363,90 @@
   margin-bottom: var(--zodal-dials-gap, 1rem);
 }
 
+/* The conflict list (renderConflictList): a fieldset per disagreement, a touch row per side. */
+:where(.zodal-dials-conflicts, .zodal-dials-conflicts-body, .zodal-dials-conflict-group) {
+  display: grid;
+  gap: var(--zodal-dials-gap, 1rem);
+  min-width: 0;
+}
+
+:where(.zodal-dials-conflicts-take, .zodal-dials-conflicts-footer) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+:where(.zodal-dials-conflicts-status) {
+  flex: 1;
+  margin: 0;
+}
+
+:where(.zodal-dials-conflicts-take-side, .zodal-dials-conflicts-apply) {
+  min-height: var(--zodal-dials-target, 44px);
+  padding: 0 0.9em;
+  border: 1px solid var(--zodal-dials-border, color-mix(in srgb, currentColor 55%, transparent));
+  border-radius: var(--zodal-dials-radius, 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* A pressed "take all" is marked by a thicker border as well as the accent, not by colour alone. */
+:where(.zodal-dials-conflicts-take-side[aria-pressed='true']) {
+  border: 3px solid var(--zodal-dials-accent, #2563eb);
+  font-weight: 600;
+}
+
+:where(.zodal-dials-conflicts-take-side[aria-pressed='mixed']) {
+  border-style: dashed;
+}
+
+:where(.zodal-dials-conflicts-take-side, .zodal-dials-conflicts-apply):where(:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+:where(.zodal-dials-conflict) {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+:where(.zodal-dials-conflict-label) {
+  padding: 0;
+  font-weight: 600;
+}
+
+:where(.zodal-dials-conflict-side) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: var(--zodal-dials-target, 44px);
+  cursor: pointer;
+}
+
+:where(.zodal-dials-conflict-source) {
+  opacity: 0.75;
+}
+
+:where(.zodal-dials-conflict-text) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+:where(.zodal-dials-conflict-note, .zodal-dials-conflict-chosen) {
+  margin: 0;
+  font-size: 0.875em;
+  opacity: 0.75;
+}
+
 /* Forced colours (Windows high contrast): system colours carry every state. */
 @media (forced-colors: active) {
   :where(.zodal-dials-choice > input:checked + .zodal-dials-choice-label) {
