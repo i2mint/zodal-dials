@@ -107,7 +107,9 @@ function refusalOf(conflict: CombineConflict, choice: ConflictChoice): string | 
     resolveConflicts({ value: {}, conflicts: [conflict] }, () => choice);
     return undefined;
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    // Only what `resolveConflicts` says itself: an error from inside the value (a getter that throws) may carry a secret.
+    const said = error instanceof Error ? error.message : '';
+    return said.startsWith('resolveConflicts: ') ? said : 'this value cannot be read';
   }
 }
 

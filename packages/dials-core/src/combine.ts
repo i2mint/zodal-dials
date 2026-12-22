@@ -58,7 +58,7 @@ export interface CombineOptions {
    * a `SecretRef` for each secret value, also for one inside an object or a list, and never its text.
    * It is asked for the key of every setting on the way; for one in a list, also without the index.
    * A setting that is secret hides all it holds, and so does a value that is no plain data (a class
-   * instance, a `Map`): what is in it cannot be told. Keys are shown as they are.
+   * instance, a `Map`, a function): what is in it cannot be told. Keys are shown as they are.
    */
   sensitivityFor?: (key: SettingKey) => Sensitivity;
 }

@@ -129,6 +129,13 @@ describe('toConflictList', () => {
       const row = toConflictList({ conflicts: [{ path: ['v'], key: 'v', a, b: 1, sources: ['a', 'b'], reason: 'different' }] }, {}, { sensitivityFor: () => 'public', format }).rows[0]!;
       expect([row.a.text, row.b.text]).toEqual([makeSecretRef('v', true).masked, '1']);
     }
+    // nor does the reason a value is refused repeat what it says
+    const conflicts = [{ path: ['v'], key: 'v', a: throws, b: 1, sources: ['a', 'b'] as const, reason: 'different' as const }];
+    for (const answer of ['a', { value: throws }] as const) {
+      const { conflict: _given, ...row } = toConflictList({ conflicts }, { '["v"]': answer }, { sensitivityFor: () => 'secret' }).rows[0]!;
+      expect(row).toMatchObject({ choice: undefined, refused: 'this value cannot be read', a: { refused: 'this value cannot be read' } });
+      expect(JSON.stringify(row)).not.toContain('PLAIN');
+    }
     expect(seen.some((value) => typeof value === 'function' || typeof value === 'symbol')).toBe(false);
     expect(JSON.stringify(seen)).not.toContain('PLAIN');
   });
