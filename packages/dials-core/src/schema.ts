@@ -131,23 +131,54 @@ export function declaredSensitivity(field: z.ZodType): Sensitivity | undefined {
 /** Different containers nested in one another before calling the setting secret (a schema that builds itself afresh at every turn has no bottom). */
 const MAX_NESTING = 500;
 
-/** The keys a record's key schema fixes: an enum's or a literal's values, or `undefined` (any string). */
-function fixedKeys(keyType: z.ZodType): unknown[] | undefined {
-  for (const layer of metaLayers(keyType) ?? []) {
-    // `z.partialRecord` empties `_zod.values`: read the definition then
-    const { entries, values } = defOf(layer) as { entries?: Record<string, unknown>; values?: Iterable<unknown> };
-    const keys = (layer as unknown as { _zod: { values?: Iterable<unknown> } })._zod.values ?? (entries ? Object.values(entries) : values);
-    if (keys) return [...keys];
+/** Different schemas looked at before calling the setting secret (one that builds itself afresh and branches has too many to visit). */
+const MAX_SCHEMAS = 20_000;
+
+/** The keys a record's key schema names (an enum's or a literal's values, in any option of a union), and whether it takes others too; `undefined` when there is no end to them. */
+function recordKeys(keyType: z.ZodType): { names: string[]; open: boolean } | undefined {
+  const names = new Set<string>();
+  let open = false;
+  const options = new Set<z.ZodType>([keyType]);
+  for (const option of options) {
+    if (options.size > MAX_SCHEMAS || names.size > MAX_SCHEMAS) return undefined;
+    const layers = metaLayers(option) ?? [];
+    const fixed = layers.map(valuesOf).find((values) => values !== undefined);
+    const nested = layers.flatMap((layer) => (defOf(layer).type === 'union' ? (defOf(layer).options as unknown[]) : [])).filter(isSchema);
+    for (const value of fixed ?? []) names.add(String(value));
+    if (!fixed) nested.forEach((inner) => options.add(inner)); // the loop goes on to them
+    if (!fixed && nested.length === 0) open = true;
   }
-  return undefined;
+  return { names: [...names], open };
 }
 
-/** What a container holds: `[key, schema]` for an object's fields and a record's fixed keys, `[undefined, schema]` for the rest (elements, values, tuple items, options, both sides of an intersection, a catchall, a template's parts). */
+/** The values a schema's own definition fixes, or `undefined`. */
+function valuesOf(schema: z.ZodType): unknown[] | undefined {
+  // `z.partialRecord` empties `_zod.values`: read the definition then
+  const { entries, values } = defOf(schema) as { entries?: Record<string, unknown>; values?: Iterable<unknown> };
+  const found = (schema as unknown as { _zod: { values?: Iterable<unknown> } })._zod.values ?? (entries ? Object.values(entries) : values);
+  return found && [...found];
+}
+
+/** An object's fields. One that cannot be read (its getter names a schema not made yet) is `undefined`, and so is a shape that cannot. */
+function fieldsOf(object: z.ZodObject<z.ZodRawShape>): [string | undefined, unknown][] {
+  const attempt = <T>(read: () => T): T | undefined => {
+    try {
+      return read();
+    } catch {
+      return undefined;
+    }
+  };
+  const shape = attempt(() => getObjectShape(object));
+  return shape ? Object.keys(shape).map((key) => [key, attempt(() => shape[key])]) : [[undefined, undefined]];
+}
+
+/** What a container holds: `[key, schema]` for an object's fields and a record's named keys, `[undefined, schema]` for the rest (elements, values, tuple items, options, both sides of an intersection, a catchall, a template's parts). */
 function childrenOf(container: z.ZodType): [string | undefined, unknown][] {
   const def = defOf(container);
-  const keys = def.type === 'record' && isSchema(def.keyType) ? fixedKeys(def.keyType) : undefined;
-  const named: [string, unknown][] = container instanceof z.ZodObject ? Object.entries(getObjectShape(container)) : (keys ?? []).map((key) => [String(key), def.valueType]);
-  const unnamed = [def.element, def.keyType, keys ? undefined : def.valueType, def.items, def.rest, def.options, def.left, def.right, def.catchall, def.parts].flat().filter(isSchema);
+  const keys = def.type === 'record' && isSchema(def.keyType) ? recordKeys(def.keyType) : { names: [], open: true };
+  if (!keys) return [[undefined, undefined]]; // not to be read
+  const named = container instanceof z.ZodObject ? fieldsOf(container as z.ZodObject<z.ZodRawShape>) : keys.names.map((key): [string, unknown] => [key, def.valueType]);
+  const unnamed = [def.element, def.keyType, keys.open ? def.valueType : undefined, def.items, def.rest, def.options, def.left, def.right, def.catchall, def.parts].flat().filter(isSchema);
   return [...named, ...unnamed.map((child): [undefined, unknown] => [undefined, child])];
 }
 
@@ -169,7 +200,7 @@ function containsSecret(field: z.ZodType, path: string, byName: boolean): boolea
   const seen = new Map<z.ZodType, Set<string>>();
   for (let next = stack.pop(); next; next = stack.pop()) {
     const { node, at, nesting } = next;
-    if (!isSchema(node) || nesting > MAX_NESTING) return true;
+    if (!isSchema(node) || nesting > MAX_NESTING || seen.size > MAX_SCHEMAS) return true;
     const declared = declaredSensitivity(node);
     const judged = next.byName && declared !== 'public';
     if (declared === 'secret' || (judged && secretByName(at))) return true;
