@@ -482,12 +482,13 @@ describe('concealSecrets: what Object.keys does not name, and many objects that 
     expect(concealSecrets(plain as never, byName)).toBe(plain);
   });
 
-  it('300 objects that all lead to each other take well under a second', () => {
-    const nodes: Record<string, unknown>[] = Array.from({ length: 300 }, () => ({ apiKey: 'PLAIN' }));
+  it('300 objects that all lead to each other: a name that leads to one met before is not judged', () => {
+    const count = 300;
+    const nodes: Record<string, unknown>[] = Array.from({ length: count }, () => ({ apiKey: 'PLAIN' }));
     for (const node of nodes) nodes.forEach((other, i) => (node[`to${i}`] = other));
-    const from = performance.now();
-    const shown = concealSecrets(nodes[0] as never, byName);
-    expect(performance.now() - from).toBeLessThan(1000);
+    let judged = 0;
+    const shown = concealSecrets(nodes[0] as never, (key) => (judged++, byName(key)));
     expect((shown as Record<string, unknown>).apiKey).toMatchObject({ isSet: true });
+    expect(judged).toBeLessThan(count * count); // there are that many names
   });
 });
