@@ -92,7 +92,7 @@ export function createJsoncStore(options: JsoncStoreOptions): LayerStore {
         if (text.trim() === '' || !isPlainObject(parse(text))) text = '{}';
         const formattingOptions = { tabSize: 2, insertSpaces: true, eol: '\n' };
         for (const [key, value] of Object.entries(layer)) {
-          if (sensitivityFor && sensitivityFor(key) === 'secret') continue; // never persist secrets
+          if (sensitivityFor && sensitivityFor(key) === 'secret' && !isUnset(value)) continue; // never persist secrets; one written by hand can be removed
           let newValue: unknown;
           if (isUnset(value)) {
             newValue = undefined; // jsonc modify with undefined deletes the property

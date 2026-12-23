@@ -44,12 +44,21 @@ describe('undo via reversible patches (UNSET survives)', () => {
 describe('undo of an edit of a stored secret (#78)', () => {
   const before: Layer = { apiKey: makeSecretRef('apiKey', true), theme: 'light' };
 
-  it('leaves the secret as the edit left it, and names it', () => {
+  it('puts the ref back while the edit is not stored: the store has the old secret still', () => {
+    for (const edit of [{ apiKey: 'NEW' }, { apiKey: UNSET }, {}] as Layer[]) {
+      const after = { ...edit, theme: 'dark' };
+      const change = recordLayerChange(before, after);
+      expect(applyLayerPatch(after, change.inverse)).toEqual(before);
+      expect(applyLayerPatch(applyLayerPatch(after, change.inverse), change.forward)).toEqual(after);
+    }
+  });
+
+  it('once it is, leaves the secret as the edit left it, and names it', () => {
     for (const edit of [{ apiKey: 'NEW' }, { apiKey: UNSET }] as Layer[]) {
       const after = { ...edit, theme: 'dark' };
       const change = recordLayerChange(before, after);
       expect(change.irreversible).toEqual(['apiKey']);
-      const undone = applyLayerPatch(after, change.inverse);
+      const undone = applyLayerPatch(after, change.inverseStored);
       expect(undone).toEqual({ ...edit, theme: 'light' });
       expect(applyLayerPatch(undone, change.forward)).toEqual(after); // redo
       expect(applyLayerPatch(before, change.forward)).toEqual(after);
@@ -60,7 +69,7 @@ describe('undo of an edit of a stored secret (#78)', () => {
     const slashed: Layer = { 'a/b~c': makeSecretRef('a/b~c', true), theme: 'light' };
     const after = { theme: 'dark' };
     const change = recordLayerChange(slashed, after);
-    const undone = applyLayerPatch(after, change.inverse);
+    const undone = applyLayerPatch(after, change.inverseStored);
     expect([change.irreversible, undone]).toEqual([['a/b~c'], { theme: 'light' }]);
     expect(applyLayerPatch(undone, change.forward)).toEqual(after);
     expect(applyLayerPatch(slashed, change.forward)).toEqual(after);

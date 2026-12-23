@@ -35,6 +35,15 @@ describe('C1 — secrets are redacted on save when sensitivityFor is provided', 
   });
 });
 
+describe('a secret key written in the file by hand (#78)', () => {
+  it('is removed by UNSET', async () => {
+    const mem = memoryIO({ 's.jsonc': '{ "network.apiKey": "typed here", "a": 1 }' });
+    const store = createJsoncStore({ path: 's.jsonc', fs: mem.io, sensitivityFor: (k) => (k === 'network.apiKey' ? 'secret' : 'public') });
+    await store.save({ 'network.apiKey': UNSET });
+    expect(await store.load()).toEqual({ a: 1 });
+  });
+});
+
 describe('H2 — a non-object file root is reset, not crashed', () => {
   it.each(['[1,2,3]', '42', '"hi"', 'null', '   '])('save over root %j does not throw', async (root) => {
     const mem = memoryIO({ 's.jsonc': root });

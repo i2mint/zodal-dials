@@ -186,7 +186,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
     // So are two objects that both hold themselves: they have no last key to merge.
     const areObjects = (): boolean => isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb) && !(isLoop(va) && isLoop(vb));
     const strategy = options.strategyFor?.(path) ?? 'merge';
-    if (options.separateStores && !(strategy === 'merge' && areObjects()) && refsIn(vb).length > 0) {
+    if (options.separateStores && !(strategy === 'merge' && areObjects()) && refsIn(vb).some((ref) => ref.isSet)) {
       conflict(path, va, vb, 'secret');
       return ABSENT;
     }
@@ -242,7 +242,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
       if (inA && inB) {
         const v = both(here, ma[key], mb[key]);
         if (v !== ABSENT) setOwn(out, key, v);
-      } else if (mode === 'union' && !inA && options.separateStores && refsIn(mb[key]).length > 0) {
+      } else if (mode === 'union' && !inA && options.separateStores && refsIn(mb[key]).some((ref) => ref.isSet)) {
         conflict(here, undefined, mb[key], 'secret');
       } else if (mode === 'union') {
         setOwn(out, key, deepClone(inA ? ma[key] : mb[key], inValue));
@@ -276,6 +276,9 @@ function pick(c: CombineConflict, choice: Exclude<ConflictChoice, undefined> | s
     return real[side];
   }
   if (typeof choice === 'object' && choice !== null && own(choice as unknown as Record<string, unknown>, 'value')) {
+    if (c.reason === 'secret' && refsIn(choice.value).some((ref) => refsIn(c.b).some((theirs) => theirs.key === ref.key && ref.isSet))) {
+      throw new TypeError(`resolveConflicts: the value given for '${c.key}' holds the SecretRef of ${c.sources[1]}, which only its own store can read: give the secret itself (revealSetting there), or answer 'a'`);
+    }
     // On a copy it is not known which of the refs shown were there before: none of them is taken.
     const standIns = unmasked.get(c)?.standIns ?? (c.masked ? refsIn([c.a, c.b]) : []);
     if (standIns.length > 0 && refsIn(choice.value).some((ref) => standIns.some((shown) => shown.key === ref.key && shown.isSet === ref.isSet))) {

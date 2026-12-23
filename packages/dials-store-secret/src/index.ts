@@ -122,7 +122,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       return { readable: capabilities.readable, writable: capabilities.writable, watchable: capabilities.watchable };
     },
     // A layer without a secret says nothing about it (it may come from an export, which leaves secrets out).
-    keepsMissing: (key) => sensitivityFor(key) === 'secret' || (config.keepsMissing?.(key) ?? false),
+    keepsMissing: (key) => sensitivityFor(key) === 'secret' || known.has(key) || (config.keepsMissing?.(key) ?? false),
 
     async load(): Promise<Layer> {
       // Copy the config store's returned object — never mutate it (we overlay masked refs onto it).
@@ -149,7 +149,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
         else if (!(await isAsLoaded(key, value))) {
           throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef that is not the one load() gave for it: give the setting a new value, or leave the ref as loaded`);
         } else if ((value as SecretRef).isSet && !known.has(key) && !(await secrets.has(key))) {
-          throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef of another store: there is no such secret here. Read it where it is stored (revealSetting), and save its value`);
+          throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef of another store, or of a secret that is gone: there is no such secret here. Give its value (revealSetting, where it is stored), or leave the setting out`);
         }
       }
       const { config: configPart, secrets: secretPart } = splitBySensitivity(given, sensitivityFor);
@@ -166,6 +166,8 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
           known.add(key);
         }
       }
+      // A secret stored before its setting was classed otherwise.
+      for (const [key, value] of Object.entries(configPart)) if (isUnset(value) && known.has(key)) await secrets.delete(key);
       if (hasConfigPart) await config.save?.(configPart);
     },
   };

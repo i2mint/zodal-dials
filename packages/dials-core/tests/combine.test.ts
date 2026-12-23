@@ -547,6 +547,12 @@ describe('two sides loaded from different stores (#78)', () => {
     for (const side of ['b', 'shared']) expect(() => resolveConflicts(result, { apiKey: side })).toThrow(/of shared is a SecretRef/);
   });
 
+  it('nor with the ref given as a value; one that says there is no secret is no conflict', () => {
+    const result = combine({}, { apiKey: ref('apiKey') }, { separateStores: true, sources });
+    expect(() => resolveConflicts(result, { apiKey: { value: result.conflicts[0]!.b } })).toThrow(/holds the SecretRef of shared/);
+    expect(combine({}, { apiKey: makeSecretRef('apiKey', false) }, { separateStores: true }).conflicts).toEqual([]);
+  });
+
   it('objects of both sides still combine key by key', () => {
     const { value, conflicts } = combine({ net: { host: 'a', pin: 'typed' } }, { net: { port: 1, pin: ref('net.pin') } }, { separateStores: true });
     expect(value).toEqual({ net: { host: 'a', port: 1 } });

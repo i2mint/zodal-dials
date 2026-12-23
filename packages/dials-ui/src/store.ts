@@ -35,7 +35,7 @@ export interface SettingsState {
   scopes: ScopedLayer[];
   /** Keys whose editable-layer value differs from the last saved baseline. */
   dirty: SettingKey[];
-  /** Keys `reset` took out of the editable layer since it was last marked saved. `persist` tells them to a store that keeps what a layer lacks. */
+  /** Keys that were `reset` since the editable layer was last marked saved, and not set again. `persist` tells them to a store that keeps what a layer lacks. */
   removed: SettingKey[];
   /** Validation of the (unmasked) effective values. */
   validation: ConstraintResult;
@@ -65,7 +65,10 @@ export interface SettingsStore {
   unset(key: SettingKey): void;
   /** Remove a key from the editable layer (reset — a lower scope re-wins). */
   reset(key: SettingKey): void;
-  /** Replace the whole editable layer. A key it lacks is not `removed`: it may come from an export, which leaves secrets out. */
+  /**
+   * Replace the whole editable layer. A key it lacks is not `removed`: it may come from an export, which leaves secrets
+   * out. A `SecretRef` in it brings no secret back: to undo the edit of a stored secret, see `ChangeRecord.inverseStored`.
+   */
   setLayer(layer: Layer): void;
   /** Replace the lower-scope stack. */
   setScopes(scopes: ScopedLayer[]): void;
@@ -142,7 +145,7 @@ export function createSettingsStore<T extends z.ZodObject<z.ZodRawShape>>(
     reset: (key) => {
       const next = { ...layer };
       delete next[key];
-      if (Object.hasOwn(layer, key)) removed.add(key);
+      removed.add(key); // also when the layer lacks it: it may not be loaded yet, or have come from an export
       mutate(next);
     },
     setLayer: (next) => mutate({ ...next }),

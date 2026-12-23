@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { combine, resolveConflicts } from '@zodal/dials-core';
+import { combine, resolveConflicts, UNSET } from '@zodal/dials-core';
 import type { Layer, LayerStore, SecretBackend, Sensitivity } from '@zodal/dials-core';
 import { createMemorySecretBackend, createSensitiveSettingsProvider, revealSetting } from '../src/index.js';
 
@@ -180,6 +180,14 @@ describe('a SecretRef of another store (#78)', () => {
     await mine.secrets.delete('apiKey'); // by another tab
     await mine.provider.save!({ ...loaded, theme: 'dark' });
     expect(mine.stored()).toEqual({ theme: 'dark' });
+  });
+
+  it('a secret whose setting is not classed secret any more can be removed', async () => {
+    const mine = apart({ theme: '"OLD"' });
+    await mine.provider.load();
+    expect(mine.provider.keepsMissing!('theme')).toBe(true);
+    await mine.provider.save!({ theme: UNSET });
+    expect(await mine.secrets.list()).toEqual([]);
   });
 
   it('says which keys it keeps when a layer lacks them', () => {

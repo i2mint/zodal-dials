@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { defineDials, UNSET } from '@zodal/dials-core';
+import { defineDials, makeSecretRef, UNSET } from '@zodal/dials-core';
 import type { Layer } from '@zodal/dials-core';
 import { createSettingsStore, persist } from '../src/index.js';
 
@@ -169,6 +169,56 @@ describe('reset under a store that keeps what a layer lacks (#78)', () => {
     release();
     await p.flush();
     expect(layers.data).toEqual({});
+  });
+
+  it('also when the last save stored it and then failed', async () => {
+    const { settings, layers, p } = await start({});
+    layers.save = async (layer) => {
+      layers.given.push(layer);
+      for (const [key, value] of Object.entries(layer)) value === UNSET ? delete layers.data[key] : (layers.data[key] = value);
+      if (layers.fail) throw new Error('half done');
+    };
+    layers.fail = true;
+    settings.set('name', 'typed');
+    await p.flush();
+    layers.fail = false;
+    settings.reset('name');
+    await p.flush();
+    expect([layers.data, settings.getState().removed]).toEqual([{}, []]);
+  });
+
+  it('does not reach another store that the settings are kept in next', async () => {
+    const { settings, layers, p } = await start({ name: 'b' });
+    layers.fail = true;
+    settings.reset('name');
+    await p.flush();
+    p.stop();
+    const other = keepingStore({ name: 'of the other', size: 1 });
+    const next = persist(settings, other);
+    settings.set('size', 2);
+    await next.flush();
+    expect(other.data).toEqual({ name: 'of the other', size: 2 });
+    settings.reset('name');
+    await next.flush();
+    expect(other.data).toEqual({ size: 2 });
+  });
+
+  it('a secret shown before the load that is stored no more does not come back, nor stop the saves', async () => {
+    const settings = createSettingsStore(dials, { layer: { name: makeSecretRef('name', true) } });
+    const layers = keepingStore({});
+    const p = persist(settings, layers);
+    settings.set('size', 3);
+    await p.flush();
+    expect(layers.given).toEqual([{ size: 3 }]);
+  });
+
+  it('while the layer loads, shown or not', async () => {
+    const settings = createSettingsStore(dials, { layer: {} });
+    const layers = keepingStore({ name: 'b', size: 5 });
+    const p = persist(settings, layers);
+    settings.reset('name');
+    await p.flush();
+    expect(layers.data).toEqual({ size: 5 });
   });
 
   it('while the layer loads', async () => {
