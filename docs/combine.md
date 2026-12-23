@@ -77,6 +77,7 @@ list.groups; // one per setting: { key, label, rows, state, open }
 list.rows[0]; // { id, label: 'Theme', a: { source: 'mine', text: 'Light' }, b: { source: 'shared', text: 'Dark' }, choice: undefined, … }
 
 choices = takeSide(choices, list.rows, 'a'); // everything from the first side; or one group's rows, or [row]
+// a "take all" control: takeAllControl(list.rows, 'a') gives its state, and the rows and side a press passes to takeSide
 choices = { ...choices, [list.rows[0].id]: { value: 'system' } }; // a value of its own
 list = toConflictList(both, choices, shown);
 

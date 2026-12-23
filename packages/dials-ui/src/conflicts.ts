@@ -60,7 +60,7 @@ export interface ConflictRow {
 /** What is settled in a set of rows. */
 export interface ConflictProgress {
   rows: ConflictRow[];
-  /** For each side, how many rows take it: what a "take all from …" control shows. */
+  /** For each side, how many of all the rows take it. A "take all from …" control shows `takeAllControl`, which differs when a row cannot take a side. */
   state: Record<ConflictSide, SideState>;
   /** How many rows are still open. */
   open: number;

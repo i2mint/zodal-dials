@@ -76,6 +76,7 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     ? el('button', {
         type: 'button',
         class: 'zodal-dials-conflicts-apply',
+        'data-focus': 'apply',
         onclick: () => {
           if (current.canApply) onApply();
         },
@@ -141,8 +142,7 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     current = next;
     const active = (element.getRootNode() as Document | ShadowRoot).activeElement;
     const focused = active && element.contains(active) ? active.getAttribute('data-focus') : null;
-    const rowId = active?.closest('.zodal-dials-conflict')?.getAttribute('data-id');
-    const rowAt = rowId == null ? -1 : rowElements().findIndex((row) => row.getAttribute('data-id') === rowId);
+    const near = focused === null ? [] : rowsNear(active!);
     let index = 0;
     body.replaceChildren(
       ...(next.rows.length > 1 ? [takeAll(next, ['all'], messages.everything)] : []),
@@ -157,19 +157,32 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     );
     status.textContent = next.open === 0 ? messages.settled : fill(messages.open, { count: String(next.open) });
     if (apply) apply.disabled = !next.canApply;
-    if (focused !== null) restoreFocus(focused, rowId, rowAt);
+    if (focused !== null) restoreFocus(focused, near);
   }
 
-  const rowElements = (): HTMLElement[] => Array.from(body.querySelectorAll<HTMLElement>('.zodal-dials-conflict'));
+  const idsOfRows = (root: Element): string[] => Array.from(root.querySelectorAll('.zodal-dials-conflict'), (row) => row.getAttribute('data-id')!);
+
+  /** The ids of the rows to fall back on for a control, nearest first: its row and those around it, or its group's. */
+  function rowsNear(control: Element): string[] {
+    const own = control.closest('.zodal-dials-conflict')?.getAttribute('data-id');
+    if (own != null) {
+      const ids = idsOfRows(body);
+      const at = ids.indexOf(own);
+      return [...ids.slice(at), ...ids.slice(0, at).reverse()];
+    }
+    const group = control.closest('[data-group]');
+    return group ? idsOfRows(group) : [];
+  }
 
   /** Put the focus back where it was, or as near as the new list allows: never drop it to the page. */
-  function restoreFocus(focused: string, rowId: string | null | undefined, rowAt: number): void {
-    const usable = (node: Element): boolean => !(node as HTMLButtonElement).disabled;
-    const controls = (root: Element): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('[data-focus]')).filter(usable);
-    const same = controls(body).find((node) => node.getAttribute('data-focus') === focused);
-    const rows = rowElements();
-    const row = rows.find((node) => node.getAttribute('data-id') === rowId) ?? (rowAt < 0 ? undefined : rows[Math.min(rowAt, rows.length - 1)]);
-    const next = same ?? (row && controls(row)[0]) ?? controls(body)[0];
+  function restoreFocus(focused: string, near: readonly string[]): void {
+    const controls = (root: Element): HTMLElement[] =>
+      Array.from(root.querySelectorAll<HTMLElement>('[data-focus]')).filter((node) => !(node as HTMLButtonElement).disabled);
+    const rows = new Map(Array.from(body.querySelectorAll('.zodal-dials-conflict'), (row) => [row.getAttribute('data-id')!, row]));
+    // A row before a button over several: one more Enter there would answer for them all.
+    const row = near.map((id) => rows.get(id)).find((found) => found !== undefined) ?? rows.values().next().value;
+    const next =
+      controls(element).find((node) => node.getAttribute('data-focus') === focused) ?? (row && controls(row)[0]) ?? controls(body)[0];
     if (next) return next.focus();
     element.tabIndex = -1;
     element.focus();

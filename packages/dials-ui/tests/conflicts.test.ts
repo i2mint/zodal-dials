@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { combine, defineDials, makeSecretRef } from '@zodal/dials-core';
-import { applyConflicts, conflictId, describeLeaves, describeSettings, takeSide, toConflictList } from '../src/index.js';
+import { applyConflicts, conflictId, takeAllControl, describeLeaves, describeSettings, takeSide, toConflictList } from '../src/index.js';
 import type { ConflictChoices } from '../src/index.js';
 
 const Layout = z.object({ width: z.number().meta({ unit: 'px' }), side: z.enum(['l', 'r']).meta({ title: 'Side', enumLabels: { l: 'Left', r: 'Right' } }) });
@@ -243,5 +243,16 @@ describe('takeSide and applyConflicts', () => {
         expect(toConflictList(result, choices).canApply).toBe(applied);
       }
     }
+  });
+});
+
+describe('takeAllControl', () => {
+  it('judges a side by the rows that can take it, and opens only those again', () => {
+    const rows = toConflictList(combine({ one: 1, two: 2 }, { one: 3, two: 4 })).rows;
+    const mixed = [rows[0]!, { ...rows[1]!, a: { ...rows[1]!.a, refused: 'no' } }];
+    expect(takeAllControl(mixed, 'a')).toEqual({ state: 'none', disabled: false, rows: mixed, side: 'a' });
+    const taken = [{ ...mixed[0]!, choice: 'a' as const }, mixed[1]!];
+    expect(takeAllControl(taken, 'a')).toEqual({ state: 'all', disabled: false, rows: [taken[0]], side: undefined });
+    expect(takeAllControl([mixed[1]!], 'a')).toMatchObject({ state: 'none', disabled: true });
   });
 });

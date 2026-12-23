@@ -206,4 +206,19 @@ describe('renderConflictList', () => {
     view.update({ ...list, rows: [], groups: [] });
     expect(document.activeElement).toBe(view.element);
   });
+
+  it('keeps the focus on a setting’s own row when its button goes, and leaves a disabled Apply', () => {
+    const result = combine({ x: { p: 1, q: 1 }, y: 1 }, { x: { p: 2, q: 2 }, y: 2 });
+    const list = toConflictList(result, {});
+    const view = renderConflictList(list, { onTake: vi.fn(), onApply: vi.fn() });
+    document.body.append(view.element);
+    view.element.querySelector<HTMLButtonElement>('[data-group="x"] .zodal-dials-conflicts-take-side')!.focus();
+    const rows = [list.rows[2]!, list.rows[1]!];
+    view.update({ ...list, rows, groups: [{ ...list.groups[1]! }, { ...list.groups[0]!, rows: [list.rows[1]!] }] });
+    expect(document.activeElement!.closest('fieldset')!.getAttribute('data-id')).toBe(list.rows[1]!.id);
+    view.update({ ...list, open: 0, canApply: true });
+    view.element.querySelector<HTMLButtonElement>('.zodal-dials-conflicts-apply')!.focus();
+    view.update(list);
+    expect(document.activeElement).toBe(view.element.querySelector('input'));
+  });
 });
