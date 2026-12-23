@@ -63,15 +63,10 @@ function holdsRef(value: unknown, seen = new Set<object>()): boolean {
   return Object.values(value).some((inner) => holdsRef(inner, seen));
 }
 
-const REF_FIELDS = ['_tag', 'key', 'isSet', 'masked'];
-
-/** Whether `value` is the backend's own ref for a key, with nothing merged into it. */
-function isRefOf(value: unknown, stored: SecretRef): boolean {
-  return (
-    isSecretRef(value) &&
-    value.key === stored.key &&
-    Object.keys(value).every((field) => REF_FIELDS.includes(field) || field in stored)
-  );
+/** What the refs of one key have looked like: the fields they carry and the masks they showed. */
+interface RefShape {
+  fields: Set<string>;
+  masks: Set<unknown>;
 }
 
 export interface SensitiveSettingsProviderOptions {
@@ -89,7 +84,34 @@ export interface SensitiveSettingsProviderOptions {
 export function createSensitiveSettingsProvider(options: SensitiveSettingsProviderOptions): LayerStore {
   const { config, secrets, sensitivityFor } = options;
   const scope = options.scope ?? config.scope;
+  /** For each key, the shape of every ref seen for it: the standard one's, then the backend's. */
+  const shapes = new Map<SettingKey, RefShape>();
 
+  function shapeOf(key: SettingKey, ref?: SecretRef): RefShape {
+    let shape = shapes.get(key);
+    if (!shape) {
+      const standard = [makeSecretRef(key, true), makeSecretRef(key, false)];
+      shape = { fields: new Set(Object.keys(standard[0]!)), masks: new Set(standard.map((r) => r.masked)) };
+      shapes.set(key, shape);
+    }
+    if (ref) {
+      for (const field of Object.keys(ref)) shape.fields.add(field);
+      shape.masks.add(ref.masked);
+    }
+    return shape;
+  }
+
+  /**
+   * Whether a ref in a layer to save holds no new value: it is the ref of this key, with a mask the
+   * key has shown and no field its refs lack. What a backend's own fields hold is not compared, as
+   * it changes when the secret does. The backend is asked only if what was seen is not enough.
+   */
+  async function isAsLoaded(key: SettingKey, value: unknown): Promise<boolean> {
+    if (!isSecretRef(value) || value.key !== key) return false;
+    const fits = ({ fields, masks }: RefShape): boolean =>
+      masks.has(value.masked) && Object.keys(value).every((field) => fields.has(field));
+    return fits(shapeOf(key)) || fits(shapeOf(key, await secrets.get(key)));
+  }
   return {
     scope,
     getCapabilities: (): LayerStoreCapabilities => {
@@ -105,7 +127,9 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       for (const key of await secrets.list()) {
         // Not over a value the config store holds for a key that is no longer secret: saving back would lose it.
         if (Object.hasOwn(layer, key) && sensitivityFor(key) !== 'secret') continue;
-        layer[key] = await secrets.get(key);
+        const ref = await secrets.get(key);
+        shapeOf(key, ref);
+        layer[key] = ref;
       }
       return layer;
     },
@@ -117,7 +141,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       const given: Layer = {};
       for (const [key, value] of Object.entries(layer)) {
         if (!holdsRef(value)) given[key] = value;
-        else if (!isRefOf(value, await secrets.get(key))) {
+        else if (!(await isAsLoaded(key, value))) {
           throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef that is not the one load() gave for it: give the setting a new value, or leave the ref as loaded`);
         }
       }

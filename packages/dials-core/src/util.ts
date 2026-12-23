@@ -6,6 +6,8 @@
  * the global `Object.prototype`. Not part of the public API.
  */
 
+import { isSecretRef } from './model.js';
+
 /** Keys whose plain assignment could mutate a prototype — always assigned via defineProperty. */
 const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -51,11 +53,12 @@ export function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 /**
- * Structural deep merge: `b` wins per leaf; nested plain objects merge recursively; arrays and
- * scalars from `b` replace `a`. Pure (inputs never mutated) and proto-safe.
+ * Structural deep merge: `b` wins per leaf; nested plain objects merge recursively; arrays,
+ * scalars and `SecretRef`s from `b` replace `a`. Pure (inputs never mutated) and proto-safe.
  */
 export function deepMerge(a: unknown, b: unknown): unknown {
-  if (isPlainObject(a) && isPlainObject(b)) {
+  // A `SecretRef` is one value: merging into it, or it into another object, would make neither.
+  if (isPlainObject(a) && isPlainObject(b) && !isSecretRef(a) && !isSecretRef(b)) {
     const out: Record<string, unknown> = deepClone(a);
     for (const [k, vb] of Object.entries(b)) {
       setOwn(out, k, Object.prototype.hasOwnProperty.call(out, k) ? deepMerge(out[k], vb) : deepClone(vb));
