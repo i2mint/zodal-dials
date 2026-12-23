@@ -248,3 +248,73 @@ describe('reset under a store that keeps what a layer lacks (#78)', () => {
     expect(layers.data).toEqual({ name: 'b', size: 7 });
   });
 });
+
+describe('the store is told which keys are gone (#82)', () => {
+  /** As a store of secrets: `name` goes elsewhere, and `size` is written only when the layer has it, or it is said to be gone. */
+  function splittingStore(initial: Layer = {}) {
+    const store = {
+      scope: 'user',
+      size: { ...initial } as Layer,
+      removed: [] as (readonly string[] | undefined)[],
+      fail: false,
+      listener: undefined as ((layer: Layer) => void) | undefined,
+      getCapabilities: () => ({ readable: true, writable: true, watchable: true }),
+      keepsMissing: (key: string) => key === 'name',
+      load: async () => ({ ...store.size }),
+      save: async (layer: Layer, options?: { removed?: readonly string[] }) => {
+        store.removed.push(options?.removed);
+        if ('size' in layer) store.size = { size: layer.size };
+        else if (options?.removed?.includes('size')) store.size = {};
+        if (store.fail) throw new Error('quota');
+      },
+      subscribe: (f: (layer: Layer) => void) => {
+        store.listener = f;
+        return () => {};
+      },
+    };
+    return store;
+  }
+  const start = async (initial: Layer) => {
+    const settings = createSettingsStore(dials, { layer: {} });
+    const layers = splittingStore(initial);
+    const p = persist(settings, layers, { onError: () => {} });
+    await p.ready;
+    return { settings, layers, p };
+  };
+
+  it('a reset of the only one it keeps is stored, and named once', async () => {
+    const { settings, layers, p } = await start({ size: 5 });
+    settings.reset('size');
+    await p.flush();
+    expect(await layers.load()).toEqual({});
+    settings.set('name', 'b');
+    await p.flush();
+    expect(layers.removed).toEqual([['size'], []]);
+  });
+
+  it('so is one that a new layer lacks, or that came from another tab', async () => {
+    const { settings, layers, p } = await start({ size: 5 });
+    settings.setLayer({ name: 'b' });
+    await p.flush();
+    expect(layers.size).toEqual({});
+    layers.size = { size: 7 };
+    layers.listener!({ size: 7 });
+    settings.setLayer({});
+    await p.flush();
+    expect(layers.size).toEqual({});
+  });
+
+  it('one that a failed save may have stored is named until a save succeeds', async () => {
+    const { settings, layers, p } = await start({});
+    layers.fail = true;
+    settings.set('size', 2);
+    await p.flush();
+    settings.reset('size');
+    await p.flush();
+    layers.fail = false;
+    settings.set('name', 'b');
+    await p.flush();
+    expect(layers.size).toEqual({});
+    expect(layers.removed.at(-1)).toEqual(['size']);
+  });
+});
