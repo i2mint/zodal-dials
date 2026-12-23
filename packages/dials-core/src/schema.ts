@@ -350,8 +350,8 @@ function childrenOf(container: z.ZodType, search: Search): [string | undefined, 
   return [...named, ...unnamed.map((child): [undefined, unknown] => [undefined, child])];
 }
 
-/** The last word of a dotted path. Any white space ends a word: `trim()` takes a tab off later, so a split on spaces alone would let `\tapi` begin a secret name unseen. */
-const lastWord = (path: string): string => normalizeKey(path).trim().split(/\s+/).pop()!;
+/** The last word of a dotted path. */
+const lastWord = (path: string): string => normalizeKey(path).trim().split(' ').pop()!;
 
 /**
  * Whether a (possibly nested) schema holds a secret: a declared one, or, with `byName`, a field with
@@ -367,6 +367,8 @@ function containsSecret(field: z.ZodType, path: string, byName: boolean): boolea
   const stack: { node: unknown; at: string; byName: boolean; nesting: number }[] = [{ node: field, at: path, byName, nesting: 0 }];
   const seen = new Map<z.ZodType, Set<string>>();
   const search: Search = { work: MAX_WORK, keys: new Map() };
+  // Schemas paid for when pushed: one built for the occasion is in memory from then on, read or not.
+  const paid = new Set<unknown>();
   for (let next = stack.pop(); next; next = stack.pop()) {
     const { node, at, nesting } = next;
     if (!isSchema(node) || nesting > MAX_NESTING || seen.size > MAX_SCHEMAS) return true;
@@ -377,13 +379,17 @@ function containsSecret(field: z.ZodType, path: string, byName: boolean): boolea
     const as = `${judged} ${secretPrefix(above)}`;
     for (const layer of metaLayers(node) ?? []) {
       const known = seen.get(layer);
-      if (!spend(search, known ? 1 : SCHEMA_WORK)) return true;
+      if (!spend(search, known || paid.has(layer) ? 1 : SCHEMA_WORK)) return true;
       const met = known ?? new Set<string>();
       if (met.has(as)) continue;
       seen.set(layer, met.add(as));
       const children = childrenOf(layer, search);
-      if (!spend(search, children.length)) return true;
-      for (const [key, child] of children) stack.push({ node: child, at: key === undefined ? at : `${above}.${key}`, byName: judged, nesting: nesting + (met.size === 1 ? 1 : 0) });
+      for (const [key, child] of children) {
+        const fresh = isSchema(child) && !seen.has(child) && !paid.has(child);
+        if (!spend(search, fresh ? SCHEMA_WORK : 1)) return true;
+        if (fresh) paid.add(child);
+        stack.push({ node: child, at: key === undefined ? at : `${above}.${key}`, byName: judged, nesting: nesting + (met.size === 1 ? 1 : 0) });
+      }
     }
   }
   return false;

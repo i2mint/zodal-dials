@@ -3,12 +3,12 @@
  * (`@zodal/dials-core/cascade`), so both classify an ad-hoc key the same way.
  */
 
-/** Split a dotted/snake/camelCase key into lowercased word-separated form for heuristic matching. */
+/** Split a dotted/snake/camelCase key into lowercased word-separated form for heuristic matching. The one place that decides what separates words: any white space does. */
 export function normalizeKey(key: string): string {
   return key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .replace(/[._\-/]+/g, ' ')
+    .replace(/[\s._\-/]+/g, ' ')
     .toLowerCase();
 }
 
