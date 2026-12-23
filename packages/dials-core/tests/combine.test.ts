@@ -489,6 +489,6 @@ describe('concealSecrets: what Object.keys does not name, and many objects that 
     let judged = 0;
     const shown = concealSecrets(nodes[0] as never, (key) => (judged++, byName(key)));
     expect((shown as Record<string, unknown>).apiKey).toMatchObject({ isSet: true });
-    expect(judged).toBeLessThan(count * count); // there are that many names
+    expect(judged).toBeLessThan(3 * count); // there are `count` times as many names
   });
 });
