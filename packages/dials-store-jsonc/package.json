@@ -3,6 +3,11 @@
   "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "JSONC-file LayerStore for zodal-dials with format-preserving writes (VS Code settings.json style)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/i2mint/zodal-dials.git",
+    "directory": "packages/dials-store-jsonc"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",

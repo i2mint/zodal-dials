@@ -3,6 +3,11 @@
   "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "Canonical settings model + cascade engine (defineDials, resolve/provenance, layers, merge, constraints, dependent defaults, secrets) for zodal-dials",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/i2mint/zodal-dials.git",
+    "directory": "packages/dials-core"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",

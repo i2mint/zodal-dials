@@ -3,6 +3,11 @@
   "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "Vanilla HTML/JS reference renderer for @zodal/dials-ui — no framework, produces DOM from the headless settings config",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/i2mint/zodal-dials.git",
+    "directory": "packages/dials-ui-vanilla"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
