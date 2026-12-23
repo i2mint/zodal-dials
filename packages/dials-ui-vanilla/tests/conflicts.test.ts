@@ -221,4 +221,16 @@ describe('renderConflictList', () => {
     view.update(list);
     expect(document.activeElement).toBe(view.element.querySelector('input'));
   });
+
+  it('passes over a row with nothing to press for the next one, not the buttons over them all', () => {
+    const list = toConflictList(combine({ one: 1, two: 2, three: 3 }, { one: 4, two: 5, three: 6 }), {});
+    const view = renderConflictList(list, { onTake: vi.fn() });
+    document.body.append(view.element);
+    const radios = () => [...view.element.querySelectorAll('input')];
+    radios()[0]!.focus();
+    const dead = { ...list.rows[0]!, a: { ...list.rows[0]!.a, refused: 'no' }, b: { ...list.rows[0]!.b, refused: 'no' } };
+    const rows = [dead, list.rows[1]!, list.rows[2]!];
+    view.update({ ...list, rows, groups: rows.map((r) => ({ ...list.groups[0]!, key: r.id, rows: [r] })) });
+    expect(document.activeElement).toBe(radios()[2]);
+  });
 });
