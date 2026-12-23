@@ -69,6 +69,11 @@ describe('a schema met under many names', () => {
     const t = z.object({ '': z.object({ key: z.string() }) });
     for (const space of ['\t', '\n', '\u00a0']) {
       expect(classifySensitivity('k', z.object({ [`x ${space}api`]: t, other: t }))).toBe('secret');
+      expect(classifySensitivity(`x${space}password`)).toBe('secret');
+      // Next to a field of the same shape, in either order.
+      const fields = { [`x${space}password`]: z.string(), other: z.string() };
+      expect(classifySensitivity('k', z.object(fields))).toBe('secret');
+      expect(classifySensitivity('k', z.object(Object.fromEntries(Object.entries(fields).reverse())))).toBe('secret');
     }
   });
 });
@@ -84,6 +89,21 @@ describe('one bound for the whole search', () => {
       expect(ms).toBeLessThan(SOON);
     },
     SOON * 2,
+  );
+
+  it(
+    'pays for a schema built afresh when it is met, not only when it is read',
+    () => {
+      // Every object holds 1,000 lazy fields, each making another such object: unread, they filled the heap.
+      let built = 0;
+      const wide = (): z.ZodType => {
+        built++;
+        return z.object(Object.fromEntries(names(1000, 'f').map((field) => [field, z.lazy(wide)])));
+      };
+      expect(classifySensitivity('k', wide())).toBe('secret');
+      expect(built).toBeLessThan(200); // about 100; nearly 1,000, and out of memory, when only reading is paid for
+    },
+    SOON,
   );
 
   it(
