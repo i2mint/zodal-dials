@@ -3,6 +3,11 @@
   "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "React/shadcn renderer for @zodal/dials-ui — settings panel components consuming the headless config",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/i2mint/zodal-dials.git",
+    "directory": "packages/dials-ui-shadcn"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",

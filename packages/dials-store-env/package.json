@@ -3,6 +3,11 @@
   "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "Environment-variable LayerStore for zodal-dials (a high-precedence, read-mostly scope)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/i2mint/zodal-dials.git",
+    "directory": "packages/dials-store-env"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",

@@ -3,6 +3,11 @@
   "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "Secret backend + bifurcation provider for zodal-dials — routes secret values to a separate backend (content/metadata bifurcation)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/i2mint/zodal-dials.git",
+    "directory": "packages/dials-store-secret"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
