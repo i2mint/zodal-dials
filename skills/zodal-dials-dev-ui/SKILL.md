@@ -135,7 +135,7 @@ secret to a `SecretRef` even from an UNMASKED resolution.
   default). `unsetKey(layer, key)` — sets the explicit `UNSET` sentinel (intentional reset).
 - `recordLayerChange(before, after)` → `ChangeRecord { forward, inverse, irreversible, inverseStored }` (reversible RFC 6902 patches
   over the *serialized* layer, so UNSET survives; `irreversible` names the edited stored secrets, whose old value is not in
-  the layer. While the edit is unsaved (the key is in `dirty` or `removed`) undo with `inverse`; once stored, with
+  the layer. Before the edit is given to a store (under `persist`: at once) undo with `inverse`; after that, with
   `inverseStored`, which leaves them as they are, and say so); `applyLayerPatch(layer, ops)` redo/undo.
 
 **The conflict list** (two peers, `combine`): `toConflictList(result, choices, { fields, sensitivityFor })` → rows, groups,

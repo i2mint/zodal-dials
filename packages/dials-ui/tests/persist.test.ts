@@ -212,6 +212,17 @@ describe('reset under a store that keeps what a layer lacks (#78)', () => {
     expect(layers.given).toEqual([{ size: 3 }]);
   });
 
+  it('of a key the layer lacks, while another save is under way', async () => {
+    const { settings, layers, p } = await start({ name: 'b', size: 5 });
+    let release = () => {};
+    layers.hold = new Promise((resolve) => (release = resolve));
+    settings.setLayer({ size: 7 });
+    settings.reset('name');
+    release();
+    await p.flush();
+    expect([layers.data, settings.getState().removed]).toEqual([{ size: 7 }, []]);
+  });
+
   it('while the layer loads, shown or not', async () => {
     const settings = createSettingsStore(dials, { layer: {} });
     const layers = keepingStore({ name: 'b', size: 5 });

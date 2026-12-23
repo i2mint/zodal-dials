@@ -130,10 +130,10 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       // Overlay a MASKED SecretRef for every secret the backend holds (never plaintext).
       for (const key of await secrets.list()) {
         // Not over a value the config store holds for a key that is no longer secret: saving back would lose it.
+        known.add(key);
         if (Object.hasOwn(layer, key) && sensitivityFor(key) !== 'secret') continue;
         const ref = await secrets.get(key);
         shapeOf(key, ref);
-        known.add(key);
         layer[key] = ref;
       }
       return layer;
@@ -149,7 +149,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
         else if (!(await isAsLoaded(key, value))) {
           throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef that is not the one load() gave for it: give the setting a new value, or leave the ref as loaded`);
         } else if ((value as SecretRef).isSet && !known.has(key) && !(await secrets.has(key))) {
-          throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef of another store, or of a secret that is gone: there is no such secret here. Give its value (revealSetting, where it is stored), or leave the setting out`);
+          throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef of another store, or of a secret that is gone: there is no such secret here. Give its value (revealSetting, where it is stored), or reset the setting`);
         }
       }
       const { config: configPart, secrets: secretPart } = splitBySensitivity(given, sensitivityFor);

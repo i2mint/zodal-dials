@@ -188,6 +188,12 @@ describe('a SecretRef of another store (#78)', () => {
     expect(mine.provider.keepsMissing!('theme')).toBe(true);
     await mine.provider.save!({ theme: UNSET });
     expect(await mine.secrets.list()).toEqual([]);
+    // Also when the config store has a value for it by now.
+    const both = apart({ theme: '"OLD"' });
+    await both.provider.save!({ theme: 'dark' });
+    expect(await both.provider.load()).toEqual({ theme: 'dark' });
+    await both.provider.save!({ theme: UNSET });
+    expect(await both.secrets.list()).toEqual([]);
   });
 
   it('says which keys it keeps when a layer lacks them', () => {

@@ -90,12 +90,13 @@ export function persist(
         again = false;
         const { layer: snapshot } = settings.getState();
         const given: Layer = { ...snapshot };
-        for (const key of removedHere()) given[key] = UNSET;
+        const gone = removedHere();
+        for (const key of gone) given[key] = UNSET;
         remember(given);
         try {
           await layers.save(given);
-          // Only a save of exactly the current layer makes it "saved".
-          if (!stopped && sameLayer(settings.getState().layer, snapshot)) {
+          // Only a save of exactly the current layer makes it "saved", with every key that was reset.
+          if (!stopped && sameLayer(settings.getState().layer, snapshot) && removedHere().every((key) => gone.includes(key))) {
             applying = true;
             try {
               settings.markSaved();
