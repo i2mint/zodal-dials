@@ -84,7 +84,7 @@ export interface ConflictListOptions {
   /**
    * How sensitive a setting is, by its dotted key: pass `dials.sensitivityFor`, as to `combine`. It also judges a key no
    * field names (an `apiKey` in a `z.any()` setting). What it or `fields` calls secret is masked,
-   * and so is a value that is no plain data (a `Map`, a `File`): what is in it cannot be told.
+   * and so is a value that is no plain data (a `Map`, a `File`): what is in it cannot be told. An error it throws is let through.
    */
   sensitivityFor?: (key: SettingKey) => Sensitivity;
   /** A value as text, instead of the default; `undefined` leaves it to the default. What is masked in the list is masked for it, in the value and in the conflict; it is not asked for a `SecretRef` alone. */
@@ -108,8 +108,18 @@ function refusalOf(conflict: CombineConflict, choice: ConflictChoice): string | 
     return undefined;
   } catch (error) {
     // Only what `resolveConflicts` says itself: an error from inside the value (a getter that throws) may carry a secret.
-    const said = error instanceof Error ? error.message : '';
+    const said = messageOf(error);
     return said.startsWith('resolveConflicts: ') ? said : 'this value cannot be read';
+  }
+}
+
+/** The message of anything thrown; empty when it has none that is a text, or that can be read. */
+function messageOf(error: unknown): string {
+  try {
+    const said: unknown = error instanceof Error ? error.message : '';
+    return typeof said === 'string' ? said : '';
+  } catch {
+    return '';
   }
 }
 
@@ -138,9 +148,20 @@ function progressOf(rows: ConflictRow[]): ConflictProgress {
 function toRow(conflict: CombineConflict, answer: ConflictChoice, options: ConflictListOptions, sensitivityFor: ReturnType<typeof sensitivityFrom>): ConflictRow {
   const { path } = conflict;
   const conceal = (value: SettingValue, by = sensitivityFor): SettingValue => {
+    if (!by) return value;
+    let failed: { error: unknown } | undefined;
+    const judge = (key: SettingKey): Sensitivity => {
+      try {
+        return by(key);
+      } catch (error) {
+        failed = { error };
+        throw error;
+      }
+    };
     try {
-      return by ? concealSecrets(value, by, { path }) : value;
+      return concealSecrets(value, judge, { path });
     } catch {
+      if (failed) throw failed.error; // the app's `sensitivityFor` itself: every row would read as a secret, and nothing say why
       return makeSecretRef(conflict.key, true); // it cannot be read, so not what is in it either
     }
   };
@@ -234,10 +255,29 @@ function textsOf(values: readonly SettingValue[], conflict: CombineConflict, fie
   return read.map(({ text, full }) => (alike ? (full ?? text) : text));
 }
 
-/** The numbers in an `ArrayBuffer`, a typed array or a `DataView` (its bytes), or `undefined` for anything else. */
+/** The most numbers of an array of bytes that are written out. */
+const MAX_NUMBERS = 1000;
+/** How many are when there are more. */
+const FIRST_NUMBERS = 16;
+
+/**
+ * The numbers in an `ArrayBuffer`, a typed array or a `DataView` (its bytes), or `undefined` for anything else.
+ * Of many, the first, how many there are, and a checksum of all: two that differ read differently.
+ */
 function numbersIn(value: object): string | undefined {
-  if (ArrayBuffer.isView(value)) return value instanceof DataView ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength).join() : (value as Uint8Array).join();
-  return /^\[object (Shared)?ArrayBuffer\]$/.test(Object.prototype.toString.call(value)) ? new Uint8Array(value as ArrayBuffer).join() : undefined;
+  const isView = ArrayBuffer.isView(value);
+  if (!isView && !/^\[object (Shared)?ArrayBuffer\]$/.test(Object.prototype.toString.call(value))) return undefined;
+  const bytes = isView ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value as ArrayBuffer);
+  const numbers = isView && !(value instanceof DataView) ? (value as Uint8Array) : bytes;
+  if (numbers.length <= MAX_NUMBERS) return numbers.join();
+  return `${numbers.subarray(0, FIRST_NUMBERS).join()},… ${numbers.length} in all, checksum ${checksumOf(bytes)}`;
+}
+
+/** FNV-1a, 32 bits. */
+function checksumOf(bytes: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) hash = Math.imul(hash ^ bytes[i]!, 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 /** What tells one `File` or `Blob` from another without reading it, or `undefined` for anything else. */
@@ -247,30 +287,47 @@ function fileFacts(value: object): Record<string, unknown> | undefined {
   return { ...(name === undefined ? {} : { name }), size, type, ...(lastModified === undefined ? {} : { lastModified }) };
 }
 
-/** A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`, a `File`, bytes), and a `SecretRef` as its mask. */
-function inFull(value: unknown, inside: readonly unknown[] = []): string {
-  if (typeof value === 'string') return JSON.stringify(value);
-  if (typeof value === 'bigint') return `${value}n`;
-  try {
-    if (typeof value !== 'object' || value === null) return String(value);
-    if (isSecretRef(value)) return value.masked;
-    if (inside.includes(value)) return '…'; // it holds itself
-    const write = (v: unknown): string => inFull(v, [...inside, value]);
-    const named = (body: string): string => `${(value.constructor as { name?: string } | undefined)?.name ?? 'Object'} ${body}`;
-    if (value instanceof Date) return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
-    if (Array.isArray(value)) return `[${value.map(write).join(',')}]`;
-    if (value instanceof Map) return named(`{${[...value].map(([k, v]) => `${write(k)} => ${write(v)}`).join(',')}}`);
-    if (value instanceof Set) return named(`{${[...value].map(write).join(',')}}`);
-    const numbers = numbersIn(value);
-    if (numbers !== undefined) return named(`[${numbers}]`);
-    const body = `{${Object.entries({ ...fileFacts(value), ...value }).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
-    const proto: unknown = Object.getPrototypeOf(value);
-    if (proto === null || proto === Object.prototype) return body;
-    const own = String(value); // a `URL`, a `RegExp`: it says what it is
-    return own.startsWith('[object ') ? named(body) : own;
-  } catch {
-    return 'unreadable value';
-  }
+/**
+ * A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`, a `File`, bytes),
+ * and a `SecretRef` as its mask. What it holds that leads back into itself is written once, then `…`.
+ */
+function inFull(root: unknown): string {
+  const inside = new Set<unknown>();
+  // Once per way to reach it has no practical end where many lead to each other.
+  const looped = new Set<unknown>();
+  let loops = 0;
+  const write = (value: unknown): string => {
+    if (typeof value === 'string') return JSON.stringify(value);
+    if (typeof value === 'bigint') return `${value}n`;
+    const before = loops;
+    try {
+      if (typeof value !== 'object' || value === null) return String(value);
+      if (isSecretRef(value)) return value.masked;
+      if (inside.has(value) || looped.has(value)) {
+        loops++;
+        return '…';
+      }
+      inside.add(value);
+      const named = (body: string): string => `${(value.constructor as { name?: string } | undefined)?.name ?? 'Object'} ${body}`;
+      if (value instanceof Date) return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
+      if (Array.isArray(value)) return `[${value.map(write).join(',')}]`;
+      if (value instanceof Map) return named(`{${[...value].map(([k, v]) => `${write(k)} => ${write(v)}`).join(',')}}`);
+      if (value instanceof Set) return named(`{${[...value].map(write).join(',')}}`);
+      const numbers = numbersIn(value);
+      if (numbers !== undefined) return named(`[${numbers}]`);
+      const body = `{${Object.entries({ ...fileFacts(value), ...value }).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
+      const proto: unknown = Object.getPrototypeOf(value);
+      if (proto === null || proto === Object.prototype) return body;
+      const own = String(value); // a `URL`, a `RegExp`: it says what it is
+      return own.startsWith('[object ') ? named(body) : own;
+    } catch {
+      return 'unreadable value';
+    } finally {
+      if (loops > before) looped.add(value);
+      inside.delete(value);
+    }
+  };
+  return write(root);
 }
 
 // ── secrets ─────────────────────────────────────────────────────────────────

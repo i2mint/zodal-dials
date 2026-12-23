@@ -256,3 +256,50 @@ describe('takeAllControl', () => {
     expect(takeAllControl([mixed[1]!], 'a')).toMatchObject({ state: 'none', disabled: true });
   });
 });
+
+describe('rare values (#67)', () => {
+  const rowOf = (a: unknown, options = {}, b: unknown = 1) => toConflictList({ conflicts: [{ path: ['v'], key: 'v', a, b, sources: ['a', 'b'], reason: 'different' }] }, {}, options).rows[0]!;
+
+  it('writes the start, the length and a checksum of a large buffer', () => {
+    const big = new Uint8Array(3_000_000);
+    const other = big.slice();
+    other[2_999_999] = 1;
+    const { a, b } = rowOf(big, {}, other);
+    expect(a.text).toMatch(/^Uint8Array \[0,0,.*… 3000000 in all, checksum [0-9a-f]{8}\]$/);
+    expect(a.text.length).toBeLessThan(120);
+    expect(b.text).not.toBe(a.text);
+    expect(rowOf(new Float64Array(2000).fill(0.5)).a.text).toContain('0.5,0.5');
+    expect(rowOf(big.buffer).a.text).toContain('ArrayBuffer [0,0,');
+    expect(rowOf(new Uint8Array(1000)).a.text).not.toContain('checksum');
+  });
+
+  it('writes objects that all lead to each other once each', () => {
+    const nodes: Record<string, unknown>[] = Array.from({ length: 40 }, () => ({}));
+    for (const node of nodes) nodes.forEach((other, i) => (node[`to${i}`] = other));
+    expect(rowOf(nodes[0]).a.text.match(/"to0":/g)).toHaveLength(40);
+  });
+
+  it('`format` is not given a hidden property', () => {
+    const seen: unknown[] = [];
+    const value = Object.defineProperty({ x: 1 }, 'apiKey', { value: 'PLAIN' });
+    rowOf(value, { sensitivityFor: dials.sensitivityFor, format: (v: unknown, conflict: { a: unknown }) => void seen.push(v, conflict.a) });
+    expect(seen.some((v) => typeof v === 'object' && v !== null && 'apiKey' in v)).toBe(false);
+  });
+
+  it('an error whose message is no text, or cannot be read, is not taken for an answer', () => {
+    const odd = Object.assign(new Error(), { message: 5 });
+    const worse = Object.defineProperty(new Error(), 'message', { get() { throw new Error('PLAIN'); } });
+    for (const error of [odd, worse, null]) {
+      const { a } = rowOf({ get x() { throw error; } });
+      expect(a.refused === undefined || a.refused === 'this value cannot be read').toBe(true);
+      const answered = toConflictList({ conflicts: [{ path: ['v'], key: 'v', a: 1, b: 2, sources: ['a', 'b'], reason: 'different' }] }, { [conflictId({ path: ['v'] })]: { value: { get x() { throw error; } } as never } });
+      expect(answered.rows[0]).toMatchObject({ choice: undefined, refused: 'this value cannot be read' });
+    }
+  });
+
+  it('an error of `sensitivityFor` is let through; one from inside the value is not', () => {
+    const own = new Error('no such setting');
+    expect(() => rowOf(1, { sensitivityFor: () => { throw own; } })).toThrow(own);
+    expect(rowOf({ get x() { throw own; } }, { sensitivityFor: () => 'public' }).a.text).toBe(makeSecretRef('v', true).masked);
+  });
+});

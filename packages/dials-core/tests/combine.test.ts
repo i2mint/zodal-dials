@@ -1,7 +1,8 @@
 /** combine / resolveConflicts: two peer mappings without a precedence, conflicts as part of the result. */
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { combine, combineStrategyFrom, concealSecrets, defineDials, makeSecretRef, pathKey, resolve, resolveConflicts, UNSET } from '../src/index.js';
+import { combine, combineStrategyFrom, concealSecrets, defineDials, isSecretRef, makeSecretRef, pathKey, resolve, resolveConflicts, UNSET } from '../src/index.js';
+import type { Sensitivity } from '../src/index.js';
 import { combine as lightCombine } from '../src/cascade-entry.js';
 
 describe('combine: union', () => {
@@ -404,5 +405,89 @@ describe('review round 1 (#52): choices, ordered lists, safety', () => {
     (r.conflicts[0]!.a as { n: number[] }).n.push(2);
     expect(a.o.n).toEqual([1]);
     expect(combine({ t: ['a'] }, { t: ['b'] }, { mode: 'intersection', strategyFor: () => 'set' }).value).toEqual({ t: [] });
+  });
+});
+
+describe('peers that hold themselves (#67)', () => {
+  type Loop = { n: number; me?: unknown; list?: unknown[] };
+  const loop = (n: number): Loop => {
+    const l: Loop = { n };
+    l.me = l;
+    l.list = [l];
+    return l;
+  };
+  /** `count` objects that each lead to every one of them. */
+  const mesh = (count: number, n = 0) => {
+    const nodes: Record<string, unknown>[] = Array.from({ length: count }, () => ({ n }));
+    for (const node of nodes) nodes.forEach((other, i) => (node[`to${i}`] = other));
+    return nodes[0]!;
+  };
+
+  it('are one value: they agree, or they are one conflict', () => {
+    const agreed = combine({ v: loop(1), other: 1 }, { v: loop(1), other: 2 });
+    expect(agreed.conflicts.map((c) => c.key)).toEqual(['other']);
+    const copy = agreed.value.v as Loop;
+    expect([copy.me === copy, copy.list![0] === copy]).toEqual([true, true]);
+
+    const [a, b] = [loop(1), loop(2)];
+    const { value, conflicts } = combine({ v: { l: a, x: 1 } }, { v: { l: b, y: 2 } });
+    expect(value).toEqual({ v: { x: 1, y: 2 } }); // what is around them still combines key by key
+    expect(conflicts.map((c) => c.key)).toEqual(['v.l']);
+    const settled = resolveConflicts({ value, conflicts }, { 'v.l': 'b' }).value as { v: { l: Loop } };
+    expect(settled.v.l).not.toBe(b);
+    expect([settled.v.l.n, settled.v.l.me === settled.v.l]).toEqual([2, true]);
+  });
+
+  it('end whatever the strategy, and when many lead to each other', () => {
+    for (const strategy of ['merge', 'conflict', 'set', 'ordered'] as const) {
+      for (const make of [loop, (n: number) => [loop(n), n], (n: number) => mesh(30, n)]) {
+        const strategyFor = () => strategy;
+        expect(combine({ v: make(1) }, { v: make(1) }, { strategyFor }).conflicts, strategy).toEqual([]);
+        expect(() => combine({ v: make(1) }, { v: make(2) }, { strategyFor, sensitivityFor: () => 'public' })).not.toThrow();
+      }
+    }
+    const whole = loop(1) as unknown as Record<string, unknown>;
+    expect(combine(whole, whole).conflicts).toEqual([]);
+    expect(combine(whole, loop(2) as unknown as Record<string, unknown>).conflicts.map((c) => c.key)).toEqual(['n', 'me', 'list']);
+  });
+
+  it('one that is there twice, and leads nowhere back, is still copied twice', () => {
+    const shared = { n: 1 };
+    const { value } = combine({ v: { x: shared, y: shared } }, {}) as { value: { v: { x: { n: number }; y: { n: number } } } };
+    value.v.x.n = 2;
+    expect(value.v.y.n).toBe(1);
+  });
+
+  it('a value given for a masked conflict may hold itself too', () => {
+    const { value, conflicts } = combine({ apiKey: 'PLAIN' }, { apiKey: 'other' }, { sensitivityFor: () => 'secret' });
+    expect((resolveConflicts({ value, conflicts }, () => ({ value: loop(3) as never })).value.apiKey as Loop).n).toBe(3);
+  });
+});
+
+describe('concealSecrets: what Object.keys does not name, and many objects that lead to each other (#67)', () => {
+  const byName = (key: string) => (key.endsWith('apiKey') ? 'secret' : 'public') as Sensitivity;
+
+  it('gives a copy without a hidden property, or one under a symbol', () => {
+    const hidden = Object.defineProperty({ x: 1 }, 'apiKey', { value: 'PLAIN' });
+    const symbol = { x: 1, [Symbol('apiKey')]: 'PLAIN' };
+    const list = Object.defineProperty([1], 'apiKey', { value: 'PLAIN' });
+    for (const [value, shown] of [[hidden, { x: 1 }], [symbol, { x: 1 }], [list, [1]], [{ deep: hidden }, { deep: { x: 1 } }]] as const) {
+      const got = concealSecrets(value as never, byName);
+      expect(got).toEqual(shown);
+      expect(Reflect.ownKeys(got as object)).toEqual(Reflect.ownKeys(shown));
+    }
+    const date = Object.defineProperty(new Date(0), 'apiKey', { value: 'PLAIN' });
+    expect(isSecretRef(concealSecrets(date as never, byName))).toBe(true);
+    const plain = { x: [1, { y: new Date(0) }] };
+    expect(concealSecrets(plain as never, byName)).toBe(plain);
+  });
+
+  it('300 objects that all lead to each other take well under a second', () => {
+    const nodes: Record<string, unknown>[] = Array.from({ length: 300 }, () => ({ apiKey: 'PLAIN' }));
+    for (const node of nodes) nodes.forEach((other, i) => (node[`to${i}`] = other));
+    const from = performance.now();
+    const shown = concealSecrets(nodes[0] as never, byName);
+    expect(performance.now() - from).toBeLessThan(1000);
+    expect((shown as Record<string, unknown>).apiKey).toMatchObject({ isSet: true });
   });
 });

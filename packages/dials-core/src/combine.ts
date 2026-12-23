@@ -16,6 +16,7 @@
  * for anything else):
  *
  * - `'merge'`: two objects combine key by key (union: every key of either; intersection: only the keys of both);
+ *   one that holds itself is one value, as in `'conflict'`;
  * - `'conflict'`: equal values agree; different ones are a conflict (a scalar, a whole list, a whole object);
  * - `'set'`: two arrays as sets (union: the items of either; intersection: the items of both), never a conflict;
  * - `'ordered'`: two arrays whose shared items must appear in the same order, else a conflict; a union puts
@@ -32,7 +33,7 @@
  * values. `value` is the data to apply: a secret both sides agree on, or only one has, is in it as given.
  */
 
-import { deepClone, deepEqual, isPlainObject } from './util.js';
+import { deepClone, deepEqual, holdsItself, isPlainObject } from './util.js';
 import { isSecretRef } from './model.js';
 import type { MergeStrategy, SecretRef, Sensitivity, SettingKey, SettingValue } from './model.js';
 import { concealSecrets } from './conceal.js';
@@ -165,7 +166,8 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   const ABSENT = Symbol('absent');
   const both = (path: string[], va: SettingValue, vb: SettingValue): unknown => {
     // A `SecretRef` is one value: two that differ are one conflict, never one per field.
-    const objects = isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb);
+    // So is an object that holds itself: it has no last key to merge.
+    const objects = isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb) && !holdsItself(va) && !holdsItself(vb);
     const strategy = options.strategyFor?.(path) ?? (objects ? 'merge' : 'conflict');
     if (typeof strategy === 'function') {
       const answer = strategy(deepClone(va), deepClone(vb), mode);
@@ -229,10 +231,16 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   return { value: mapping([], a, b), conflicts };
 }
 
-/** Every `SecretRef` in plain data. */
-function refsIn(v: unknown): SecretRef[] {
-  if (isSecretRef(v)) return [v];
-  return Array.isArray(v) || isPlainObject(v) ? Object.values(v).flatMap(refsIn) : [];
+/** Every `SecretRef` in plain data (one that is there twice, maybe once). */
+function refsIn(value: unknown): SecretRef[] {
+  const met = new Set<unknown>();
+  const read = (v: unknown): SecretRef[] => {
+    if (isSecretRef(v)) return [v];
+    if ((!Array.isArray(v) && !isPlainObject(v)) || met.has(v)) return [];
+    met.add(v);
+    return Object.values(v).flatMap(read);
+  };
+  return read(value);
 }
 
 function pick(c: CombineConflict, choice: Exclude<ConflictChoice, undefined> | string): SettingValue {
