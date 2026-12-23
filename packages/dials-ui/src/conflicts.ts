@@ -262,7 +262,7 @@ const FIRST_NUMBERS = 16;
 
 /**
  * The numbers in an `ArrayBuffer`, a typed array or a `DataView` (its bytes), or `undefined` for anything else.
- * Of many, the first, how many there are, and a checksum of all: two that differ read differently.
+ * Of many, the first, how many there are, and a checksum of all: two that differ almost always read differently (it has 32 bits).
  */
 function numbersIn(value: object): string | undefined {
   const isView = ArrayBuffer.isView(value);
@@ -289,10 +289,14 @@ function fileFacts(value: object): Record<string, unknown> | undefined {
 
 /**
  * A value written out: as JSON, plus the forms JSON has none for (`NaN`, `undefined`, `1n`, a date, a `Map`, a `File`, bytes),
- * and a `SecretRef` as its mask. What it holds that leads back into itself is written once, then `…`.
+ * and a `SecretRef` as its mask. What it holds that leads back into itself is written once,
+ * then `…`, with a number when it is not the whole value: `…3` is the third object or list written.
  */
 function inFull(root: unknown): string {
   const inside = new Set<unknown>();
+  /** Which object or list this is, in the order they are written. */
+  const numbered = new Map<unknown, number>();
+  let count = 0;
   // Once per way to reach it has no practical end where many lead to each other.
   const looped = new Set<unknown>();
   let loops = 0;
@@ -305,9 +309,11 @@ function inFull(root: unknown): string {
       if (isSecretRef(value)) return value.masked;
       if (inside.has(value) || looped.has(value)) {
         loops++;
-        return '…';
+        const number = numbered.get(value);
+        return number === 1 ? '…' : `…${number}`;
       }
       inside.add(value);
+      numbered.set(value, ++count);
       const named = (body: string): string => `${(value.constructor as { name?: string } | undefined)?.name ?? 'Object'} ${body}`;
       if (value instanceof Date) return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
       if (Array.isArray(value)) return `[${value.map(write).join(',')}]`;

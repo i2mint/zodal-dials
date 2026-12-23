@@ -52,7 +52,7 @@ export function concealSecrets(value: SettingValue, sensitivityFor: (key: Settin
       // Whatever else it carries is not shown; its own display text may be lost for the standard one.
       if (Object.keys(more).length > 0 || typeof key !== 'string') return standIn(path, isSet === true);
       const ref = makeSecretRef(key, isSet === true);
-      return deepEqual(ref, v) ? v : ref;
+      return !hidesKeys(v) && deepEqual(ref, v) ? v : ref;
     }
     const list = Array.isArray(v);
     const opaque = typeof v === 'function' || (typeof v === 'symbol' && !isUnset(v)) || (typeof v === 'object' && v !== null && !list && !isPlainObject(v) && !(v instanceof Date && Reflect.ownKeys(v).length === 0));

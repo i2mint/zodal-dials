@@ -166,9 +166,9 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   const ABSENT = Symbol('absent');
   const both = (path: string[], va: SettingValue, vb: SettingValue): unknown => {
     // A `SecretRef` is one value: two that differ are one conflict, never one per field.
-    // So is an object that holds itself: it has no last key to merge.
-    const objects = isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb) && !holdsItself(va) && !holdsItself(vb);
-    const strategy = options.strategyFor?.(path) ?? (objects ? 'merge' : 'conflict');
+    // So are two objects that both hold themselves: they have no last key to merge.
+    const areObjects = (): boolean => isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb) && !(holdsItself(va) && holdsItself(vb));
+    const strategy = options.strategyFor?.(path) ?? 'merge';
     if (typeof strategy === 'function') {
       const answer = strategy(deepClone(va), deepClone(vb), mode);
       if (typeof answer !== 'object' || answer === null) throw new TypeError(`combine: the strategy at '${pathKey(path)}' must answer { value } or { conflict: true }`);
@@ -181,7 +181,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
     }
     switch (strategy) {
       case 'merge': {
-        if (!objects) break; // not two objects: they either agree or clash
+        if (!areObjects()) break; // not two objects: they either agree or clash
         const [ma, mb] = [va as Record<string, unknown>, vb as Record<string, unknown>];
         const merged = mapping(path, ma, mb);
         // an intersection of two objects that share nothing keeps nothing (not an empty object)

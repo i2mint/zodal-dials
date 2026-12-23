@@ -279,6 +279,14 @@ describe('rare values (#67)', () => {
     expect(rowOf(nodes[0]).a.text.match(/"to0":/g)).toHaveLength(40);
   });
 
+  it('two values that lead back to another place in them read differently', () => {
+    const [outer, near] = [{ x: {} as Record<string, unknown> }, { x: {} as Record<string, unknown> }];
+    outer.x.y = outer;
+    near.x.y = near.x;
+    const { a, b } = rowOf(outer, {}, near);
+    expect([a.text, b.text]).toEqual(['{"x":{"y":…}}', '{"x":{"y":…2}}']);
+  });
+
   it('`format` is not given a hidden property', () => {
     const seen: unknown[] = [];
     const value = Object.defineProperty({ x: 1 }, 'apiKey', { value: 'PLAIN' });

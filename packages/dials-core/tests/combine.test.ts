@@ -451,6 +451,13 @@ describe('peers that hold themselves (#67)', () => {
     expect(combine(whole, loop(2) as unknown as Record<string, unknown>).conflicts.map((c) => c.key)).toEqual(['n', 'me', 'list']);
   });
 
+  it('one that holds itself beside one that does not combines key by key', () => {
+    const { value, conflicts } = combine({ v: loop(1) }, { v: { n: 1, extra: 2 } });
+    expect(conflicts).toEqual([]);
+    expect(value.v).toMatchObject({ n: 1, extra: 2 });
+    expect(combine({ v: { n: 2 } }, { v: loop(1) }).conflicts.map((c) => c.key)).toEqual(['v.n']);
+  });
+
   it('one that is there twice, and leads nowhere back, is still copied twice', () => {
     const shared = { n: 1 };
     const { value } = combine({ v: { x: shared, y: shared } }, {}) as { value: { v: { x: { n: number }; y: { n: number } } } };
@@ -475,6 +482,12 @@ describe('concealSecrets: what Object.keys does not name, and many objects that 
       const got = concealSecrets(value as never, byName);
       expect(got).toEqual(shown);
       expect(Reflect.ownKeys(got as object)).toEqual(Reflect.ownKeys(shown));
+    }
+    for (const key of ['apiKey', Symbol('apiKey')]) {
+      const ref = Object.defineProperty({ ...makeSecretRef('k', true) }, key, { value: 'PLAIN' });
+      const got = concealSecrets(ref as never, byName);
+      expect(got).toEqual(makeSecretRef('k', true));
+      expect(Reflect.ownKeys(got as object)).not.toContain(key);
     }
     const date = Object.defineProperty(new Date(0), 'apiKey', { value: 'PLAIN' });
     expect(isSecretRef(concealSecrets(date as never, byName))).toBe(true);
