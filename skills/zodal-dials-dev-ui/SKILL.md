@@ -133,8 +133,10 @@ secret to a `SecretRef` even from an UNMASKED resolution.
   / value as separate states.
 - `resetToDefault(layer, key)` — **removes** the key so a lower scope re-wins (NOT writing the
   default). `unsetKey(layer, key)` — sets the explicit `UNSET` sentinel (intentional reset).
-- `recordLayerChange(before, after)` → `ChangeRecord { forward, inverse }` (reversible RFC 6902 patches
-  over the *serialized* layer, so UNSET survives); `applyLayerPatch(layer, ops)` redo/undo.
+- `recordLayerChange(before, after)` → `ChangeRecord { forward, inverse, irreversible, inverseStored }` (reversible RFC 6902 patches
+  over the *serialized* layer, so UNSET survives; `irreversible` names the edited stored secrets, whose old value is not in
+  the layer. Before the edit is given to a store (under `persist`: at once) undo with `inverse`; after that, with
+  `inverseStored`, which leaves them as they are, and say so); `applyLayerPatch(layer, ops)` redo/undo.
 
 **The conflict list** (two peers, `combine`): `toConflictList(result, choices, { fields, sensitivityFor })` → rows, groups,
 none/some/all per side, `open`, `canApply` (drawn by `renderConflictList` in `dials-ui-vanilla`, which draws the list's texts only, never `row.conflict`); `takeSide(choices, rows, side)`; `takeAllControl(rows, side)` for a "take all" control (judged by the rows that can take the side); `applyConflicts(result,
@@ -150,7 +152,7 @@ validation, masks secrets, and notifies subscribers. `subscribe`/`getState` plug
   `reset(key)` (remove → lower scope re-wins), `setLayer(layer)`, `setScopes(scopes)`, `markSaved()`
   (clears dirty), `get(key)`, `explain(key) → KeyProvenance`.
 - `SettingsState`: `{ effective, provenance, conflicts, layer (RAW — split secrets before persisting),
-  scopes, dirty, validation }`. Options: `scopes?`, `layer?`, `scope?` (default `'user'`),
+  scopes, dirty, removed, validation }`. Options: `scopes?`, `layer?`, `scope?` (default `'user'`),
   `maskSecrets?` (default true), `onListenerError?`.
 - It **validates over UNMASKED** values then masks the exposed surfaces; `set` has a no-op guard
   (skips recompute/notify on unchanged scalar, also breaking the write-back re-entrancy loop).

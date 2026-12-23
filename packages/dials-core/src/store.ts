@@ -6,7 +6,7 @@
  * an honest capability report. Pure types — no runtime/Node dependency.
  */
 
-import type { Layer } from './model.js';
+import type { Layer, SettingKey } from './model.js';
 
 /** What a store can do, reported honestly (mirrors the spirit of zodal `ProviderCapabilities`). */
 export interface LayerStoreCapabilities {
@@ -28,6 +28,11 @@ export interface LayerStore {
   load(): Promise<Layer>;
   /** Persist a layer to the backing source (present only when `writable`). */
   save?(layer: Layer): Promise<void>;
+  /**
+   * Whether `save` leaves what is stored under `key` when the layer lacks it, so that only `UNSET` removes it
+   * (a file edited in place, a secret). Without this method, a layer that lacks a key is taken to remove it.
+   */
+  keepsMissing?(key: SettingKey): boolean;
   /** Subscribe to external changes (present only when `watchable`); returns an unsubscribe function. */
   subscribe?(onChange: (layer: Layer) => void): () => void;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { combine, resolveConflicts } from '@zodal/dials-core';
+import { combine, resolveConflicts, UNSET } from '@zodal/dials-core';
 import type { Layer, LayerStore, SecretBackend, Sensitivity } from '@zodal/dials-core';
 import { createMemorySecretBackend, createSensitiveSettingsProvider, revealSetting } from '../src/index.js';
 
@@ -152,5 +152,52 @@ describe('a backend with its own ref fields', () => {
     const loaded = await store.load();
     await expect(store.save!({ apiKey: { ...(loaded.apiKey as object), ...change } as never })).rejects.toThrow('SecretRef');
     expect(await revealSetting(backend, 'apiKey')).toBe('REAL');
+  });
+});
+
+describe('a SecretRef of another store (#78)', () => {
+  const apart = (initial: Record<string, string>) => {
+    const secrets = createMemorySecretBackend(initial);
+    let data: Layer = {};
+    const config: LayerStore = {
+      scope: 'user',
+      getCapabilities: () => ({ readable: true, writable: true, watchable: false }),
+      load: async () => ({ ...data }),
+      save: async (layer) => void (data = { ...layer }),
+    };
+    return { secrets, provider: createSensitiveSettingsProvider({ config, secrets, sensitivityFor: (key) => (key === 'apiKey' ? 'secret' : 'public') }), stored: () => data };
+  };
+
+  it('is refused, before anything is written, where there is no such secret', async () => {
+    const [mine, shared] = [apart({}), apart({ apiKey: '"THEIRS"' })];
+    await expect(mine.provider.save!({ theme: 'dark', ...(await shared.provider.load()) })).rejects.toThrow(/'apiKey' holds a SecretRef of another store/);
+    expect([mine.stored(), await mine.secrets.list()]).toEqual([{}, []]);
+  });
+
+  it('one of its own is taken as it is, also when the secret has gone since', async () => {
+    const mine = apart({ apiKey: '"MINE"' });
+    const loaded = await mine.provider.load();
+    await mine.secrets.delete('apiKey'); // by another tab
+    await mine.provider.save!({ ...loaded, theme: 'dark' });
+    expect(mine.stored()).toEqual({ theme: 'dark' });
+  });
+
+  it('a secret whose setting is not classed secret any more can be removed', async () => {
+    const mine = apart({ theme: '"OLD"' });
+    await mine.provider.load();
+    expect(mine.provider.keepsMissing!('theme')).toBe(true);
+    await mine.provider.save!({ theme: UNSET });
+    expect(await mine.secrets.list()).toEqual([]);
+    // Also when the config store has a value for it by now.
+    const both = apart({ theme: '"OLD"' });
+    await both.provider.save!({ theme: 'dark' });
+    expect(await both.provider.load()).toEqual({ theme: 'dark' });
+    await both.provider.save!({ theme: UNSET });
+    expect(await both.secrets.list()).toEqual([]);
+  });
+
+  it('says which keys it keeps when a layer lacks them', () => {
+    const { provider } = apart({});
+    expect([provider.keepsMissing!('apiKey'), provider.keepsMissing!('theme')]).toEqual([true, false]);
   });
 });

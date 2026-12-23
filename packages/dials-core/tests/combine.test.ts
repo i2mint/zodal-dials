@@ -519,3 +519,43 @@ describe('concealSecrets: what Object.keys does not name, and many objects that 
     expect(judged).toBeLessThan(3 * count); // there are `count` times as many names
   });
 });
+
+describe('two sides loaded from different stores (#78)', () => {
+  const ref = (key: string) => makeSecretRef(key, true);
+  const sources = ['mine', 'shared'] as const;
+
+  it('a SecretRef of the second side is a conflict, also when the first has an equal one', () => {
+    const mine = { apiKey: ref('apiKey'), theme: 'dark', token: ref('token') };
+    const shared = { apiKey: ref('apiKey'), theme: 'dark', password: ref('password'), net: { proxy: { pin: ref('net.proxy.pin') } }, list: [ref('list.0')] };
+    const { value, conflicts } = combine(mine, shared, { separateStores: true, sources });
+    expect(value).toEqual({ theme: 'dark', token: ref('token') });
+    expect(conflicts.map((c) => [c.key, c.reason, c.a])).toEqual([
+      ['apiKey', 'secret', ref('apiKey')],
+      ['password', 'secret', undefined],
+      ['net', 'secret', undefined],
+      ['list', 'secret', undefined],
+    ]);
+    // Within one store nothing changes, and what only one side has is in no intersection.
+    expect(combine(mine, shared, { sources }).conflicts).toEqual([]);
+    expect(combine(mine, { password: ref('password') }, { separateStores: true, mode: 'intersection' })).toEqual({ value: {}, conflicts: [] });
+  });
+
+  it('is settled with the first side or with the secret itself, not with the ref', () => {
+    const result = combine({ apiKey: ref('apiKey') }, { apiKey: ref('apiKey') }, { separateStores: true, sources });
+    expect(resolveConflicts(result, { apiKey: 'mine' }).value).toEqual({ apiKey: ref('apiKey') });
+    expect(resolveConflicts(result, { apiKey: { value: 'theirs' } }).value).toEqual({ apiKey: 'theirs' });
+    for (const side of ['b', 'shared']) expect(() => resolveConflicts(result, { apiKey: side })).toThrow(/of shared is a SecretRef/);
+  });
+
+  it('nor with the ref given as a value; one that says there is no secret is no conflict', () => {
+    const result = combine({}, { apiKey: ref('apiKey') }, { separateStores: true, sources });
+    expect(() => resolveConflicts(result, { apiKey: { value: result.conflicts[0]!.b } })).toThrow(/holds the SecretRef of shared/);
+    expect(combine({}, { apiKey: makeSecretRef('apiKey', false) }, { separateStores: true }).conflicts).toEqual([]);
+  });
+
+  it('objects of both sides still combine key by key', () => {
+    const { value, conflicts } = combine({ net: { host: 'a', pin: 'typed' } }, { net: { port: 1, pin: ref('net.pin') } }, { separateStores: true });
+    expect(value).toEqual({ net: { host: 'a', port: 1 } });
+    expect(conflicts.map((c) => [c.key, c.reason])).toEqual([['net.pin', 'secret']]);
+  });
+});
