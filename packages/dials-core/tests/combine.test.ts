@@ -504,10 +504,9 @@ describe('concealSecrets: what Object.keys does not name, and many objects that 
     const { conflicts } = combine({ v: nodes[0]! } as never, { v: tree(6) } as never);
     expect(performance.now() - from).toBeLessThan(4000);
     const copy = (value.v as Record<string, Record<string, unknown>>).to1!;
-    expect(copy).not.toBe(nodes[1]);
-    expect(copy.to1).toBe(copy);
-    expect((value.v as Record<string, unknown>).to2).toBe(copy.to2);
-    expect(conflicts).toHaveLength(63);
+    // `===`: a matcher that is given two of them compares all they lead to.
+    expect([copy === nodes[1], copy.to1 === copy, (value.v as Record<string, unknown>).to2 === copy.to2]).toEqual([false, true, true]);
+    expect(conflicts.length).toBe(63);
   });
 
   it('300 objects that all lead to each other: a name that leads to one met before is not judged', () => {
