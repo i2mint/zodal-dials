@@ -154,3 +154,36 @@ describe('a backend with its own ref fields', () => {
     expect(await revealSetting(backend, 'apiKey')).toBe('REAL');
   });
 });
+
+describe('a SecretRef of another store (#78)', () => {
+  const apart = (initial: Record<string, string>) => {
+    const secrets = createMemorySecretBackend(initial);
+    let data: Layer = {};
+    const config: LayerStore = {
+      scope: 'user',
+      getCapabilities: () => ({ readable: true, writable: true, watchable: false }),
+      load: async () => ({ ...data }),
+      save: async (layer) => void (data = { ...layer }),
+    };
+    return { secrets, provider: createSensitiveSettingsProvider({ config, secrets, sensitivityFor: (key) => (key === 'apiKey' ? 'secret' : 'public') }), stored: () => data };
+  };
+
+  it('is refused, before anything is written, where there is no such secret', async () => {
+    const [mine, shared] = [apart({}), apart({ apiKey: '"THEIRS"' })];
+    await expect(mine.provider.save!({ theme: 'dark', ...(await shared.provider.load()) })).rejects.toThrow(/'apiKey' holds a SecretRef of another store/);
+    expect([mine.stored(), await mine.secrets.list()]).toEqual([{}, []]);
+  });
+
+  it('one of its own is taken as it is, also when the secret has gone since', async () => {
+    const mine = apart({ apiKey: '"MINE"' });
+    const loaded = await mine.provider.load();
+    await mine.secrets.delete('apiKey'); // by another tab
+    await mine.provider.save!({ ...loaded, theme: 'dark' });
+    expect(mine.stored()).toEqual({ theme: 'dark' });
+  });
+
+  it('says which keys it keeps when a layer lacks them', () => {
+    const { provider } = apart({});
+    expect([provider.keepsMissing!('apiKey'), provider.keepsMissing!('theme')]).toEqual([true, false]);
+  });
+});

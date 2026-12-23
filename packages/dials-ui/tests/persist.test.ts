@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { defineDials } from '@zodal/dials-core';
+import { defineDials, UNSET } from '@zodal/dials-core';
 import type { Layer } from '@zodal/dials-core';
 import { createSettingsStore, persist } from '../src/index.js';
 
@@ -94,5 +94,96 @@ describe('persist (#35)', () => {
     const q = persist(createSettingsStore(dials, { layer: {} }), broken, { onError: (e) => errors.push(e) });
     await q.ready;
     expect(String(errors[0])).toMatch(/offline/);
+  });
+});
+
+describe('reset under a store that keeps what a layer lacks (#78)', () => {
+  /** As a file edited in place, or a store of secrets: only `UNSET` removes. */
+  function keepingStore(initial: Layer = {}) {
+    const data: Layer = { ...initial };
+    const store = {
+      scope: 'user',
+      data,
+      given: [] as Layer[],
+      fail: false,
+      hold: undefined as Promise<void> | undefined,
+      getCapabilities: () => ({ readable: true, writable: true, watchable: false }),
+      keepsMissing: (key: string) => key !== 'size',
+      load: async () => ({ ...data }),
+      save: async (layer: Layer) => {
+        store.given.push({ ...layer });
+        await store.hold;
+        if (store.fail) throw new Error('quota');
+        for (const [key, value] of Object.entries(layer)) {
+          if (value === UNSET) delete data[key];
+          else data[key] = value;
+        }
+      },
+    };
+    return store;
+  }
+  const start = async (initial: Layer) => {
+    const settings = createSettingsStore(dials, { layer: {} });
+    const layers = keepingStore(initial);
+    const p = persist(settings, layers, { onError: () => {} });
+    await p.ready;
+    return { settings, layers, p };
+  };
+
+  it('removes the key there, once', async () => {
+    const { settings, layers, p } = await start({ size: 5, name: 'b' });
+    settings.reset('name');
+    settings.reset('size');
+    await p.flush();
+    expect(layers.data).toEqual({ size: 5 }); // it says it does not keep `size`: that one is told by its absence
+    expect(settings.getState()).toMatchObject({ dirty: [], removed: [] });
+    settings.set('size', 6);
+    await p.flush();
+    expect(layers.given.at(-1)).toEqual({ size: 6 });
+  });
+
+  it('after a failed save, and not when it is set again', async () => {
+    const { settings, layers, p } = await start({ name: 'b' });
+    layers.fail = true;
+    settings.reset('name');
+    await p.flush();
+    expect(layers.data).toEqual({ name: 'b' });
+    layers.fail = false;
+    settings.set('size', 2);
+    await p.flush();
+    expect(layers.data).toEqual({ size: 2 });
+    settings.set('name', 'c');
+    await p.flush();
+    settings.reset('name');
+    settings.set('name', 'd');
+    await p.flush();
+    expect(layers.data).toEqual({ size: 2, name: 'd' });
+  });
+
+  it('while the save that stores it is under way', async () => {
+    const { settings, layers, p } = await start({});
+    let release = () => {};
+    layers.hold = new Promise((resolve) => (release = resolve));
+    settings.set('name', 'b');
+    settings.reset('name');
+    release();
+    await p.flush();
+    expect(layers.data).toEqual({});
+  });
+
+  it('while the layer loads', async () => {
+    const settings = createSettingsStore(dials, { layer: { name: 'shown at once' } });
+    const layers = keepingStore({ name: 'b', size: 5 });
+    const p = persist(settings, layers);
+    settings.reset('name');
+    await p.flush();
+    expect([layers.data, settings.getState().layer]).toEqual([{ size: 5 }, { size: 5 }]);
+  });
+
+  it('a layer put in whole removes nothing there: what it lacks may have been left out of an export', async () => {
+    const { settings, layers, p } = await start({ name: 'b', size: 5 });
+    settings.setLayer({ size: 7 });
+    await p.flush();
+    expect(layers.data).toEqual({ name: 'b', size: 7 });
   });
 });

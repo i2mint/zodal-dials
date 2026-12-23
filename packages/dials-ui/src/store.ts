@@ -35,6 +35,8 @@ export interface SettingsState {
   scopes: ScopedLayer[];
   /** Keys whose editable-layer value differs from the last saved baseline. */
   dirty: SettingKey[];
+  /** Keys `reset` took out of the editable layer since it was last marked saved. `persist` tells them to a store that keeps what a layer lacks. */
+  removed: SettingKey[];
   /** Validation of the (unmasked) effective values. */
   validation: ConstraintResult;
 }
@@ -63,7 +65,7 @@ export interface SettingsStore {
   unset(key: SettingKey): void;
   /** Remove a key from the editable layer (reset — a lower scope re-wins). */
   reset(key: SettingKey): void;
-  /** Replace the whole editable layer. */
+  /** Replace the whole editable layer. A key it lacks is not `removed`: it may come from an export, which leaves secrets out. */
   setLayer(layer: Layer): void;
   /** Replace the lower-scope stack. */
   setScopes(scopes: ScopedLayer[]): void;
@@ -88,8 +90,10 @@ export function createSettingsStore<T extends z.ZodObject<z.ZodRawShape>>(
   let layer: Layer = { ...(options.layer ?? {}) };
   let baseline: Layer = { ...layer };
   let state: SettingsState;
+  const removed = new Set<SettingKey>();
 
   const recompute = (): void => {
+    for (const key of removed) if (Object.hasOwn(layer, key)) removed.delete(key);
     // Resolve UNMASKED for validation (a masked SecretRef would fail value constraints), then mask
     // for the exposed state.
     const raw = dials.resolve([...scopes, { scope: scopeId, layer }]);
@@ -102,6 +106,7 @@ export function createSettingsStore<T extends z.ZodObject<z.ZodRawShape>>(
       layer: { ...layer },
       scopes: [...scopes],
       dirty: dirtyKeys(layer, baseline),
+      removed: [...removed],
       validation,
     };
     // Notify defensively: one throwing listener must not break the others or escape the mutation.
@@ -137,6 +142,7 @@ export function createSettingsStore<T extends z.ZodObject<z.ZodRawShape>>(
     reset: (key) => {
       const next = { ...layer };
       delete next[key];
+      if (Object.hasOwn(layer, key)) removed.add(key);
       mutate(next);
     },
     setLayer: (next) => mutate({ ...next }),
@@ -146,6 +152,7 @@ export function createSettingsStore<T extends z.ZodObject<z.ZodRawShape>>(
     },
     markSaved: () => {
       baseline = { ...layer };
+      removed.clear();
       recompute();
     },
     get: (key) => state.effective[key],

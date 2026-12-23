@@ -6,10 +6,13 @@
  * - Saves the editable layer when it becomes dirty. Saves are coalesced (one in flight; the next
  *   writes the latest layer), and the layer is marked saved only once a save of exactly that layer
  *   has succeeded, so a failed save leaves it dirty (shown as unsaved; the next change retries).
+ * - A key taken out by `reset` is given as `UNSET` to a store that keeps what a layer lacks (`keepsMissing`: a
+ *   secret, a file edited in place), which would bring it back at the next load.
  * - With a watchable layer store (another tab, a server push), external changes are applied; the
  *   echo of this store's own save is recognized and ignored, so it never undoes a later edit.
  */
 
+import { UNSET } from '@zodal/dials-core';
 import type { Layer, LayerStore } from '@zodal/dials-core';
 import type { SettingsStore } from './store.js';
 
@@ -79,10 +82,12 @@ export function persist(
     saving = (async () => {
       do {
         again = false;
-        const snapshot = settings.getState().layer;
-        remember(snapshot);
+        const { layer: snapshot, removed } = settings.getState();
+        const given: Layer = { ...snapshot };
+        for (const key of removed) if (layers.keepsMissing?.(key)) given[key] = UNSET;
+        remember(given);
         try {
-          await layers.save(snapshot);
+          await layers.save(given);
           // Only a save of exactly the current layer makes it "saved".
           if (!stopped && sameLayer(settings.getState().layer, snapshot)) {
             applying = true;
@@ -110,7 +115,8 @@ export function persist(
         editedDuringLoad = true;
         return;
       }
-      if (settings.getState().dirty.length) void saveLatest();
+      // Also when it is back to what was saved last: the save under way writes something else.
+      if (saving || settings.getState().dirty.length) void saveLatest();
     }),
   );
 
@@ -123,13 +129,13 @@ export function persist(
     }
     if (stopped) return;
     remember(base);
-    const edits = settings.getState().layer;
+    const { layer: edits, removed } = settings.getState();
     loaded = true;
     if (editedDuringLoad) {
       // Keep what the user did while the layer loaded, on top of what was stored.
       applying = true;
       try {
-        settings.setLayer({ ...base, ...edits });
+        settings.setLayer({ ...Object.fromEntries(Object.entries(base).filter(([key]) => !removed.includes(key))), ...edits });
       } finally {
         applying = false;
       }

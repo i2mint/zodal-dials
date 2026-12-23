@@ -76,6 +76,7 @@ export function createJsoncStore(options: JsoncStoreOptions): LayerStore {
   return {
     scope,
     getCapabilities: (): LayerStoreCapabilities => ({ readable: true, writable: true, watchable: false }),
+    keepsMissing: () => true,
 
     async load(): Promise<Layer> {
       const text = await io.read(options.path);

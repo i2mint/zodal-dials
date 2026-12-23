@@ -1,7 +1,7 @@
 /** Change-lifecycle tests: dirty detection (incl. UNSET vs absent), reset/unset, undo via patches. */
 import { describe, it, expect } from 'vitest';
 import { dirtyKeys, isDirty, resetToDefault, unsetKey, recordLayerChange, applyLayerPatch } from '../src/lifecycle.js';
-import { UNSET, isUnset } from '@zodal/dials-core';
+import { UNSET, isUnset, makeSecretRef } from '@zodal/dials-core'; import type { Layer } from '@zodal/dials-core';
 
 describe('dirty detection', () => {
   it('flags value changes, additions, removals, and UNSET vs absent', () => {
@@ -38,5 +38,39 @@ describe('undo via reversible patches (UNSET survives)', () => {
     const undone = applyLayerPatch(after, change.inverse);
     expect(undone).toEqual(before);
     expect(isUnset(undone.gone)).toBe(true);
+  });
+});
+
+describe('undo of an edit of a stored secret (#78)', () => {
+  const before: Layer = { apiKey: makeSecretRef('apiKey', true), theme: 'light' };
+
+  it('leaves the secret as the edit left it, and names it', () => {
+    for (const edit of [{ apiKey: 'NEW' }, { apiKey: UNSET }] as Layer[]) {
+      const after = { ...edit, theme: 'dark' };
+      const change = recordLayerChange(before, after);
+      expect(change.irreversible).toEqual(['apiKey']);
+      const undone = applyLayerPatch(after, change.inverse);
+      expect(undone).toEqual({ ...edit, theme: 'light' });
+      expect(applyLayerPatch(undone, change.forward)).toEqual(after); // redo
+      expect(applyLayerPatch(before, change.forward)).toEqual(after);
+    }
+  });
+
+  it('also when it was reset, or its key has a slash', () => {
+    const slashed: Layer = { 'a/b~c': makeSecretRef('a/b~c', true), theme: 'light' };
+    const after = { theme: 'dark' };
+    const change = recordLayerChange(slashed, after);
+    const undone = applyLayerPatch(after, change.inverse);
+    expect([change.irreversible, undone]).toEqual([['a/b~c'], { theme: 'light' }]);
+    expect(applyLayerPatch(undone, change.forward)).toEqual(after);
+    expect(applyLayerPatch(slashed, change.forward)).toEqual(after);
+  });
+
+  it('a secret that was typed, or that the edit leaves alone, is undone as before', () => {
+    const typed = { apiKey: 'OLD', theme: 'light' };
+    expect(recordLayerChange(typed, { ...typed, apiKey: 'NEW' }).irreversible).toEqual([]);
+    const change = recordLayerChange(before, { ...before, theme: 'dark' });
+    expect(change.irreversible).toEqual([]);
+    expect(applyLayerPatch({ ...before, theme: 'dark' }, change.inverse)).toEqual(before);
   });
 });

@@ -133,8 +133,9 @@ secret to a `SecretRef` even from an UNMASKED resolution.
   / value as separate states.
 - `resetToDefault(layer, key)` — **removes** the key so a lower scope re-wins (NOT writing the
   default). `unsetKey(layer, key)` — sets the explicit `UNSET` sentinel (intentional reset).
-- `recordLayerChange(before, after)` → `ChangeRecord { forward, inverse }` (reversible RFC 6902 patches
-  over the *serialized* layer, so UNSET survives); `applyLayerPatch(layer, ops)` redo/undo.
+- `recordLayerChange(before, after)` → `ChangeRecord { forward, inverse, irreversible }` (reversible RFC 6902 patches
+  over the *serialized* layer, so UNSET survives; `irreversible` names the edited stored secrets, whose old value is not in
+  the layer: an undo leaves them as they are, so say so); `applyLayerPatch(layer, ops)` redo/undo.
 
 **The conflict list** (two peers, `combine`): `toConflictList(result, choices, { fields, sensitivityFor })` → rows, groups,
 none/some/all per side, `open`, `canApply` (drawn by `renderConflictList` in `dials-ui-vanilla`, which draws the list's texts only, never `row.conflict`); `takeSide(choices, rows, side)`; `takeAllControl(rows, side)` for a "take all" control (judged by the rows that can take the side); `applyConflicts(result,

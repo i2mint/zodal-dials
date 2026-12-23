@@ -30,7 +30,9 @@
  *
  * Conflicts carry the values as they are, to be shown. With `sensitivityFor` (`dials.sensitivityFor`)
  * the secret ones are a `SecretRef` instead, and `resolveConflicts` still settles them with the real
- * values. `value` is the data to apply: a secret both sides agree on, or only one has, is in it as given.
+ * values. A `SecretRef` in the input is a value like any other, unless the two sides come from different
+ * stores (`separateStores`): it says that its own store has a secret, not which. `value` is the data to
+ * apply: a secret both sides agree on, or only one has, is in it as given.
  */
 
 import { deepClone, deepEqual, holdsItself, isPlainObject } from './util.js';
@@ -62,6 +64,13 @@ export interface CombineOptions {
    * instance, a `Map`, a function): what is in it cannot be told. Keys are shown as they are.
    */
   sensitivityFor?: (key: SettingKey) => Sensitivity;
+  /**
+   * The two sides were loaded from different stores, and the result is saved to the first's. A `SecretRef` only says
+   * that the store it came from has a secret, so two equal ones may stand for different secrets, and one of the
+   * second side saves nothing: each is then a conflict (`reason: 'secret'`), to settle with the first side, or with
+   * the value itself, read from the second store.
+   */
+  separateStores?: boolean;
 }
 
 /** A path where the two sides disagree and nothing in the strategy settles it. */
@@ -76,8 +85,8 @@ export interface CombineConflict {
   b: SettingValue;
   /** The names of the two sides, as given in `sources`. */
   sources: readonly [string, string];
-  /** Why they disagree. */
-  reason: 'different' | 'order';
+  /** Why they disagree. `'secret'`: a `SecretRef` of the second side, of another store (`CombineOptions.separateStores`). */
+  reason: 'different' | 'order' | 'secret';
   /** Present when `a` or `b` shows a `SecretRef` in place of a secret (`CombineOptions.sensitivityFor`): keep it with them. */
   masked?: true;
 }
@@ -177,6 +186,10 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
     // So are two objects that both hold themselves: they have no last key to merge.
     const areObjects = (): boolean => isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb) && !(isLoop(va) && isLoop(vb));
     const strategy = options.strategyFor?.(path) ?? 'merge';
+    if (options.separateStores && !(strategy === 'merge' && areObjects()) && refsIn(vb).length > 0) {
+      conflict(path, va, vb, 'secret');
+      return ABSENT;
+    }
     if (typeof strategy === 'function') {
       const answer = strategy(deepClone(va), deepClone(vb), mode);
       if (typeof answer !== 'object' || answer === null) throw new TypeError(`combine: the strategy at '${pathKey(path)}' must answer { value } or { conflict: true }`);
@@ -229,6 +242,8 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
       if (inA && inB) {
         const v = both(here, ma[key], mb[key]);
         if (v !== ABSENT) setOwn(out, key, v);
+      } else if (mode === 'union' && !inA && options.separateStores && refsIn(mb[key]).length > 0) {
+        conflict(here, undefined, mb[key], 'secret');
       } else if (mode === 'union') {
         setOwn(out, key, deepClone(inA ? ma[key] : mb[key], inValue));
       }
@@ -254,6 +269,7 @@ function refsIn(value: unknown): SecretRef[] {
 function pick(c: CombineConflict, choice: Exclude<ConflictChoice, undefined> | string): SettingValue {
   const side = choice === 'a' || choice === c.sources[0] ? 'a' : choice === 'b' || choice === c.sources[1] ? 'b' : undefined;
   if (side) {
+    if (side === 'b' && c.reason === 'secret') throw new TypeError(`resolveConflicts: '${c.key}' of ${c.sources[1]} is a SecretRef, which only its own store can read: read the secret there (revealSetting) and answer { value }`);
     if (!c.masked) return c[side];
     const real = unmasked.get(c);
     if (!real) throw new TypeError(`resolveConflicts: '${c.key}' has a masked secret, and this is not the conflict object combine() returned (it is a copy, a proxy, or from another build of the module), so the value is not known here: settle that object, or answer { value }`);
