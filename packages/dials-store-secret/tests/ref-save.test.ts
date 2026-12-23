@@ -114,6 +114,31 @@ describe('a backend with its own ref fields', () => {
     expect(await backend.reveal('apiKey')).toBeUndefined();
   });
 
+  it('saves an older ref after a later load, and from a new provider', async () => {
+    const { store, backend, state, config } = await fielded();
+    const first = await store.load();
+    state.version = 2;
+    await store.load();
+    await store.save!({ ...first, theme: 'a' });
+    const fresh = createSensitiveSettingsProvider({ config: config.store, secrets: backend, sensitivityFor });
+    await fresh.save!({ ...first, theme: 'b' });
+    expect(config.kept()).toEqual({ theme: 'b' });
+    expect(await revealSetting(backend, 'apiKey')).toBe('REAL');
+  });
+
+  it('saves a ref whose own mask the secret has since changed', async () => {
+    const inner = createMemorySecretBackend();
+    const get: SecretBackend['get'] = async (key) => ({ ...(await inner.get(key)), masked: `…${(await inner.reveal(key))?.slice(1, -1)}` });
+    const config = configStore();
+    const store = createSensitiveSettingsProvider({ config: config.store, secrets: { ...inner, get }, sensitivityFor });
+    await store.save!({ apiKey: 'OLD' });
+    const first = await store.load();
+    await inner.set('apiKey', JSON.stringify('ROTATED'));
+    await store.load();
+    await store.save!({ ...first, theme: 'a' });
+    expect(await revealSetting(inner, 'apiKey')).toBe('ROTATED');
+  });
+
   it('saves a theme while the backend is locked', async () => {
     const { store, state, config } = await fielded();
     const loaded = await store.load();
@@ -122,7 +147,7 @@ describe('a backend with its own ref fields', () => {
     expect(config.kept()).toEqual({ theme: 'dark' });
   });
 
-  it.each([{ masked: 'NEW' }, { version: 'NEW' }])('refuses a ref changed in %o', async (change) => {
+  it.each([{ masked: 'NEW' }, { token: 'NEW' }])('refuses a ref changed in %o', async (change) => {
     const { store, backend } = await fielded();
     const loaded = await store.load();
     await expect(store.save!({ apiKey: { ...(loaded.apiKey as object), ...change } as never })).rejects.toThrow('SecretRef');

@@ -63,15 +63,10 @@ function holdsRef(value: unknown, seen = new Set<object>()): boolean {
   return Object.values(value).some((inner) => holdsRef(inner, seen));
 }
 
-/**
- * Whether `value` is `ref` as it stands: the ref of `key`, with no field `ref` lacks and none changed
- * (a new `masked`, or a value merged into it, is not noticed otherwise and would be dropped).
- */
-function isRefOf(key: SettingKey, value: unknown, ref: SecretRef): boolean {
-  if (!isSecretRef(value) || value.key !== key) return false;
-  const held = ref as unknown as Record<string, unknown>;
-  // Compared as JSON, so that a ref that went through JSON (a `Date` field) is still itself.
-  return Object.entries(value).every(([field, v]) => field in held && JSON.stringify(v) === JSON.stringify(held[field]));
+/** What the refs of one key have looked like: the fields they carry and the masks they showed. */
+interface RefShape {
+  fields: Set<string>;
+  masks: Set<unknown>;
 }
 
 export interface SensitiveSettingsProviderOptions {
@@ -89,17 +84,34 @@ export interface SensitiveSettingsProviderOptions {
 export function createSensitiveSettingsProvider(options: SensitiveSettingsProviderOptions): LayerStore {
   const { config, secrets, sensitivityFor } = options;
   const scope = options.scope ?? config.scope;
-  /** The ref `load` last gave for each key. */
-  const loaded = new Map<SettingKey, SecretRef>();
+  /** For each key, the shape of every ref seen for it: the standard one's, then the backend's. */
+  const shapes = new Map<SettingKey, RefShape>();
 
-  /** Whether a ref in a layer to save is one that holds no new value, asking the backend only if need be. */
-  async function isAsLoaded(key: SettingKey, value: unknown): Promise<boolean> {
-    const given = loaded.get(key);
-    const known = [makeSecretRef(key, true), makeSecretRef(key, false), ...(given ? [given] : [])];
-    if (known.some((ref) => isRefOf(key, value, ref))) return true;
-    return isSecretRef(value) && isRefOf(key, value, await secrets.get(key));
+  function shapeOf(key: SettingKey, ref?: SecretRef): RefShape {
+    let shape = shapes.get(key);
+    if (!shape) {
+      const standard = [makeSecretRef(key, true), makeSecretRef(key, false)];
+      shape = { fields: new Set(Object.keys(standard[0]!)), masks: new Set(standard.map((r) => r.masked)) };
+      shapes.set(key, shape);
+    }
+    if (ref) {
+      for (const field of Object.keys(ref)) shape.fields.add(field);
+      shape.masks.add(ref.masked);
+    }
+    return shape;
   }
 
+  /**
+   * Whether a ref in a layer to save holds no new value: it is the ref of this key, with a mask the
+   * key has shown and no field its refs lack. What a backend's own fields hold is not compared, as
+   * it changes when the secret does. The backend is asked only if what was seen is not enough.
+   */
+  async function isAsLoaded(key: SettingKey, value: unknown): Promise<boolean> {
+    if (!isSecretRef(value) || value.key !== key) return false;
+    const fits = ({ fields, masks }: RefShape): boolean =>
+      masks.has(value.masked) && Object.keys(value).every((field) => fields.has(field));
+    return fits(shapeOf(key)) || fits(shapeOf(key, await secrets.get(key)));
+  }
   return {
     scope,
     getCapabilities: (): LayerStoreCapabilities => {
@@ -116,7 +128,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
         // Not over a value the config store holds for a key that is no longer secret: saving back would lose it.
         if (Object.hasOwn(layer, key) && sensitivityFor(key) !== 'secret') continue;
         const ref = await secrets.get(key);
-        loaded.set(key, { ...ref });
+        shapeOf(key, ref);
         layer[key] = ref;
       }
       return layer;

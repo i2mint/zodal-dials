@@ -23,6 +23,6 @@ await revealSetting(secrets, 'network.apiKey'); // explicit, decoded reveal
 ```
 
 - **`createMemorySecretBackend()`** — a reference `SecretBackend` (in-memory; dev/test). Real backends (keychain, Vault, encrypted file) implement the same interface.
-- **`createSensitiveSettingsProvider`** — a bifurcated `LayerStore`: splits the layer on save (secrets → backend, JSON-encoded so object-valued secrets survive; config → config store), surfaces masked `SecretRef`s on load. Secrets-first writes; throws (not silently drops) on a read-only config; `UNSET` deletes a secret. A loaded `SecretRef` given back to `save` means "as it is"; a ref that was moved to another key, nested inside a value, or changed is refused and nothing is written.
+- **`createSensitiveSettingsProvider`** — a bifurcated `LayerStore`: splits the layer on save (secrets → backend, JSON-encoded so object-valued secrets survive; config → config store), surfaces masked `SecretRef`s on load. Secrets-first writes; throws (not silently drops) on a read-only config; `UNSET` deletes a secret. A loaded `SecretRef` given back to `save` means "as it is"; a ref that was moved to another key, nested inside a value, or given a new `masked` or field is refused and nothing is written. Change a secret by giving the setting a new value, never by editing its ref.
 
 Part of the [zodal-dials](https://github.com/i2mint/zodal-dials) ecosystem.
