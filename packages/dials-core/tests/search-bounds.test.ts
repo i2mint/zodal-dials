@@ -101,7 +101,7 @@ describe('one bound for the whole search', () => {
         return z.object(Object.fromEntries(names(1000, 'f').map((field) => [field, z.lazy(wide)])));
       };
       expect(classifySensitivity('k', wide())).toBe('secret');
-      expect(built).toBeLessThan(100);
+      expect(built).toBeLessThan(200); // about 100; nearly 1,000, and out of memory, when only reading is paid for
     },
     SOON,
   );
