@@ -382,7 +382,7 @@
   margin: 0;
 }
 
-:where(.zodal-dials-conflicts-take-side, .zodal-dials-conflicts-apply) {
+:where(.zodal-dials-conflicts-take-side, .zodal-dials-conflicts-apply, .zodal-dials-conflict-reopen) {
   min-height: var(--zodal-dials-target, 44px);
   padding: 0 0.9em;
   border: 1px solid var(--zodal-dials-border, color-mix(in srgb, currentColor 55%, transparent));
@@ -415,6 +415,10 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+:where(.zodal-dials-conflict-reopen) {
+  justify-self: start;
 }
 
 :where(.zodal-dials-conflict-label) {
