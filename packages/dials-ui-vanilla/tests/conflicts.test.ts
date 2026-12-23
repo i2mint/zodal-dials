@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { combine } from '@zodal/dials-core';
 import type { ConflictChoices, ConflictListOptions } from '@zodal/dials-ui';
-import { applyConflicts, takeSide, toConflictList } from '@zodal/dials-ui';
+import { applyConflicts, conflictId, takeSide, toConflictList } from '@zodal/dials-ui';
 import { renderConflictList } from '../src/index.js';
 
 afterEach(() => document.body.replaceChildren());
@@ -162,5 +162,63 @@ describe('renderConflictList', () => {
     view.update(toConflictList(result, { '["theme"]': { value: 'system' } }));
     expect(view.element.textContent).toContain('Chosen: system');
     expect(view.element.querySelector<HTMLButtonElement>('.zodal-dials-conflicts-apply')!.disabled).toBe(false);
+  });
+
+  it('opens a single answered row again, and keeps the focus on that row', () => {
+    const s = screen({ theme: 'light' }, { theme: 'dark' });
+    expect(s.all('.zodal-dials-conflict-reopen')).toHaveLength(0);
+    s.radios()[1]!.click();
+    const undo = s.all<HTMLButtonElement>('.zodal-dials-conflict-reopen')[0]!;
+    expect(undo.getAttribute('aria-label')).toBe('Undo choice: Theme');
+    undo.focus();
+    undo.click();
+    expect([s.status(), s.radios().map((r) => r.checked)]).toEqual(['1 still to settle', [false, false]]);
+    expect(document.activeElement).toBe(s.radios()[0]);
+  });
+
+  it('shows a side as all taken when every row that can take it does, and leaves the other rows alone', () => {
+    const result = combine({ one: 1, two: 2 }, { one: 3, two: 4 });
+    // A value that cannot be read can not be taken: the second row refuses side a, for real.
+    result.conflicts[1] = { ...result.conflicts[1]!, a: { get broken(): never { throw new Error('no'); } } };
+    let choices: ConflictChoices = { [conflictId(result.conflicts[1]!)]: 'b' };
+    const onTake = vi.fn((rows, side) => {
+      choices = takeSide(choices, rows, side);
+      view.update(toConflictList(result, choices));
+    });
+    const view = renderConflictList(toConflictList(result, choices), { onTake });
+    const fromA = () => view.element.querySelector<HTMLButtonElement>('.zodal-dials-conflicts-take-side')!;
+    fromA().click();
+    expect(fromA().getAttribute('aria-pressed')).toBe('true');
+    fromA().click();
+    expect([fromA().getAttribute('aria-pressed'), choices]).toEqual(['false', { [conflictId(result.conflicts[1]!)]: 'b' }]);
+  });
+
+  it('moves the focus to the row now in its place when the focused row is gone', () => {
+    const result = combine({ one: 1, two: 2, three: 3 }, { one: 4, two: 5, three: 6 });
+    const list = toConflictList(result, {});
+    const view = renderConflictList(list, { onTake: vi.fn() });
+    document.body.append(view.element);
+    const radios = () => [...view.element.querySelectorAll('input')];
+    radios()[2]!.focus();
+    const rows = [list.rows[0]!, list.rows[2]!];
+    view.update({ ...list, rows, groups: rows.map((r) => ({ ...list.groups[0]!, key: r.id, rows: [r] })) });
+    expect(document.activeElement).toBe(radios()[2]);
+    view.update({ ...list, rows: [], groups: [] });
+    expect(document.activeElement).toBe(view.element);
+  });
+
+  it('keeps the focus on a setting’s own row when its button goes, and leaves a disabled Apply', () => {
+    const result = combine({ x: { p: 1, q: 1 }, y: 1 }, { x: { p: 2, q: 2 }, y: 2 });
+    const list = toConflictList(result, {});
+    const view = renderConflictList(list, { onTake: vi.fn(), onApply: vi.fn() });
+    document.body.append(view.element);
+    view.element.querySelector<HTMLButtonElement>('[data-group="x"] .zodal-dials-conflicts-take-side')!.focus();
+    const rows = [list.rows[2]!, list.rows[1]!];
+    view.update({ ...list, rows, groups: [{ ...list.groups[1]! }, { ...list.groups[0]!, rows: [list.rows[1]!] }] });
+    expect(document.activeElement!.closest('fieldset')!.getAttribute('data-id')).toBe(list.rows[1]!.id);
+    view.update({ ...list, open: 0, canApply: true });
+    view.element.querySelector<HTMLButtonElement>('.zodal-dials-conflicts-apply')!.focus();
+    view.update(list);
+    expect(document.activeElement).toBe(view.element.querySelector('input'));
   });
 });

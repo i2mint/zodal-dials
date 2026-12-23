@@ -60,7 +60,7 @@ export interface ConflictRow {
 /** What is settled in a set of rows. */
 export interface ConflictProgress {
   rows: ConflictRow[];
-  /** For each side, how many rows take it: what a "take all from …" control shows. */
+  /** For each side, how many of all the rows take it. A "take all from …" control shows `takeAllControl`, which differs when a row cannot take a side. */
   state: Record<ConflictSide, SideState>;
   /** How many rows are still open. */
   open: number;
@@ -164,6 +164,24 @@ function toRow(conflict: CombineConflict, answer: ConflictChoice, options: Confl
   if (typed) return { ...row, choice: 'value', chosen: typedText! };
   const taken = answer === 'a' || answer === conflict.sources[0] ? 'a' : 'b';
   return { ...row, choice: taken, chosen: { a, b }[taken].text };
+}
+
+/** What a "take all from …" control shows, and what a press on it hands to `takeSide`. */
+export interface TakeAllControl {
+  /** How many of the rows that can take the side do (`ConflictProgress.state` counts all the rows). */
+  state: SideState;
+  /** No row can take the side. */
+  disabled: boolean;
+  /** `takeSide(choices, rows, side)`. Once all that can have taken it, this opens those rows again, and no other. */
+  rows: readonly ConflictRow[];
+  side: ConflictSide | undefined;
+}
+
+export function takeAllControl(rows: readonly ConflictRow[], side: ConflictSide): TakeAllControl {
+  const able = rows.filter((row) => row[side].refused === undefined);
+  const { state } = progressOf(able);
+  const all = state[side] === 'all';
+  return { state: state[side], disabled: able.length === 0, rows: all ? able : rows, side: all ? undefined : side };
 }
 
 /** `choices` with `side` taken for every one of `rows` that can take it; `undefined` opens them again. */

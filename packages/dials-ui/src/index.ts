@@ -73,7 +73,7 @@ export type { IndexField, SubstringSearchOptions, ScopeFilter, ParsedQuery, Filt
 export { dirtyKeys, isDirty, resetToDefault, unsetKey, recordLayerChange, applyLayerPatch } from './lifecycle.js';
 export type { ChangeRecord } from './lifecycle.js';
 
-export { toConflictList, takeSide, applyConflicts, conflictId } from './conflicts.js';
+export { toConflictList, takeSide, takeAllControl, applyConflicts, conflictId } from './conflicts.js';
 export type {
   ConflictList,
   ConflictListOptions,
@@ -82,6 +82,7 @@ export type {
   ConflictRow,
   ConflictSideView,
   ConflictSide,
+  TakeAllControl,
   ConflictChoices,
   SideState,
 } from './conflicts.js';

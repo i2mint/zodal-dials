@@ -1,13 +1,14 @@
 /**
  * The conflict list as DOM: what `toConflictList` (`@zodal/dials-ui`) says, one fieldset per
  * disagreement with a radio per side, "take all from …" buttons for everything and for a setting with
- * several rows, and Apply, disabled while a row is open. It decides nothing: a press is handed to the
+ * several rows, a button that opens an answered row again, and Apply, disabled while a row is open. It decides nothing: a press is handed to the
  * app, which answers with `takeSide`, builds the list again and passes it to `update`.
  *
  * Only the texts of the list are drawn (secrets masked there), never `row.conflict`, which may hold
  * plain values.
  */
 
+import { takeAllControl } from '@zodal/dials-ui';
 import type { ConflictList, ConflictProgress, ConflictRow, ConflictSide } from '@zodal/dials-ui';
 import { el } from './dom.js';
 
@@ -22,6 +23,8 @@ export interface ConflictMessages {
   notTaken: string;
   /** A value of the person's own. */
   chosen: string;
+  /** On an answered row: opens it again. */
+  reopen: string;
   open: string;
   settled: string;
   apply: string;
@@ -33,6 +36,7 @@ export const DEFAULT_CONFLICT_MESSAGES: ConflictMessages = Object.freeze({
   unavailable: 'Cannot be chosen',
   notTaken: 'This answer cannot be applied',
   chosen: 'Chosen: {text}',
+  reopen: 'Undo choice',
   open: '{count} still to settle',
   settled: 'Nothing left to settle',
   apply: 'Apply',
@@ -47,7 +51,10 @@ export interface ConflictHandlers {
 
 export interface ConflictListView {
   element: HTMLElement;
-  /** Draw the list again: call it after every `onTake`, also one you turned down. The keyboard focus stays on the same control. */
+  /**
+   * Draw the list again: call it after every `onTake`, also one you turned down. The keyboard focus stays on the same
+   * control; when that one is gone or disabled, it moves to the same row, else to the row now in its place.
+   */
   update: (list: ConflictList) => void;
 }
 
@@ -69,6 +76,7 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     ? el('button', {
         type: 'button',
         class: 'zodal-dials-conflicts-apply',
+        'data-focus': 'apply',
         onclick: () => {
           if (current.canApply) onApply();
         },
@@ -80,14 +88,14 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
   function takeAll(progress: ConflictProgress, scope: readonly string[], name: string): HTMLElement {
     return el('div', { class: 'zodal-dials-conflicts-take', role: 'group', 'aria-label': name },
       ...SIDES.map((side) => {
-        const state = progress.state[side];
+        const control = takeAllControl(progress.rows, side);
         return el('button', {
           type: 'button',
           class: 'zodal-dials-conflicts-take-side',
           'data-focus': JSON.stringify([...scope, side]),
-          'aria-pressed': state === 'some' ? 'mixed' : String(state === 'all'),
-          disabled: progress.rows.every((row) => row[side].refused !== undefined),
-          onclick: () => handlers.onTake(progress.rows, state === 'all' ? undefined : side),
+          'aria-pressed': control.state === 'some' ? 'mixed' : String(control.state === 'all'),
+          disabled: control.disabled,
+          onclick: () => handlers.onTake(control.rows, control.side),
         }, fill(messages.takeAll, { source: progress.rows[0]![side].source }));
       }),
     );
@@ -117,6 +125,16 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
       ),
       row.choice === 'value' ? el('p', { class: 'zodal-dials-conflict-chosen' }, fill(messages.chosen, { text: row.chosen! })) : null,
       note === undefined ? null : el('p', { class: 'zodal-dials-conflict-note', id: note }, messages.notTaken),
+      // A radio cannot be unchecked, and a list of one row has no "take all": the way back to open.
+      row.choice === undefined && row.refused === undefined
+        ? null
+        : el('button', {
+            type: 'button',
+            class: 'zodal-dials-conflict-reopen',
+            'data-focus': JSON.stringify(['row', row.id, 'reopen']),
+            'aria-label': `${messages.reopen}: ${row.label}`,
+            onclick: () => handlers.onTake([row], undefined),
+          }, messages.reopen),
     );
   }
 
@@ -124,6 +142,7 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     current = next;
     const active = (element.getRootNode() as Document | ShadowRoot).activeElement;
     const focused = active && element.contains(active) ? active.getAttribute('data-focus') : null;
+    const near = focused === null ? [] : rowsNear(active!);
     let index = 0;
     body.replaceChildren(
       ...(next.rows.length > 1 ? [takeAll(next, ['all'], messages.everything)] : []),
@@ -138,11 +157,35 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     );
     status.textContent = next.open === 0 ? messages.settled : fill(messages.open, { count: String(next.open) });
     if (apply) apply.disabled = !next.canApply;
-    if (focused !== null) {
-      Array.from(body.querySelectorAll<HTMLElement>('[data-focus]'))
-        .find((node) => node.getAttribute('data-focus') === focused)
-        ?.focus();
+    if (focused !== null) restoreFocus(focused, near);
+  }
+
+  const idsOfRows = (root: Element): string[] => Array.from(root.querySelectorAll('.zodal-dials-conflict'), (row) => row.getAttribute('data-id')!);
+
+  /** The ids of the rows to fall back on for a control, nearest first: its row and those around it, or its group's. */
+  function rowsNear(control: Element): string[] {
+    const own = control.closest('.zodal-dials-conflict')?.getAttribute('data-id');
+    if (own != null) {
+      const ids = idsOfRows(body);
+      const at = ids.indexOf(own);
+      return [...ids.slice(at), ...ids.slice(0, at).reverse()];
     }
+    const group = control.closest('[data-group]');
+    return group ? idsOfRows(group) : [];
+  }
+
+  /** Put the focus back where it was, or as near as the new list allows: never drop it to the page. */
+  function restoreFocus(focused: string, near: readonly string[]): void {
+    const controls = (root: Element): HTMLElement[] =>
+      Array.from(root.querySelectorAll<HTMLElement>('[data-focus]')).filter((node) => !(node as HTMLButtonElement).disabled);
+    const rows = new Map(Array.from(body.querySelectorAll('.zodal-dials-conflict'), (row) => [row.getAttribute('data-id')!, row]));
+    // A row before a button over several: one more Enter there would answer for them all.
+    const row = near.map((id) => rows.get(id)).find((found) => found !== undefined) ?? rows.values().next().value;
+    const next =
+      controls(element).find((node) => node.getAttribute('data-focus') === focused) ?? (row && controls(row)[0]) ?? controls(body)[0];
+    if (next) return next.focus();
+    element.tabIndex = -1;
+    element.focus();
   }
 
   update(list);
