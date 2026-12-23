@@ -74,8 +74,11 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   const same = (x: unknown, y: unknown): boolean => {
     if (x === y || Object.is(x, y)) return true; // `NaN` is itself; `0` and `-0` are one value
     if (Array.isArray(x) && Array.isArray(y)) {
-      // `Array.from`: `every` alone skips a hole, which would then equal anything.
-      return x.length === y.length && (isMet(x, y) || Array.from(x).every((item, i) => same(item, y[i])));
+      if (x.length !== y.length) return false;
+      if (isMet(x, y)) return true;
+      // A loop: `every` skips a hole, which would then equal anything.
+      for (let i = 0; i < x.length; i++) if (!same(x[i], y[i])) return false;
+      return true;
     }
     if (isPlainObject(x) && isPlainObject(y)) {
       const xk = Object.keys(x);

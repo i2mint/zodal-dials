@@ -70,11 +70,15 @@ export function persist(
   /** Reset before this began, and not set or saved since. */
   const resetBefore = new Set(settings.getState().removed);
   const removedHere = (): string[] => settings.getState().removed.filter((key) => !resetBefore.has(key) && layers.keepsMissing?.(key));
-  /** The keys that may be stored: those loaded, and those given to a save, until one without them succeeds. */
-  const stored = new Set<string>();
-  /** Those the layer lacks: for a store where that removes them. */
-  const missingFrom = (layer: Layer): string[] =>
-    [...new Set([...stored, ...settings.getState().removed.filter((key) => !resetBefore.has(key))])].filter((key) => !Object.hasOwn(layer, key) && !layers.keepsMissing?.(key));
+  /** The keys that may be stored: those loaded or pushed, and those given to a save, until one without them succeeds. */
+  let stored = new Set<string>();
+  /** The keys of the save under way. */
+  let underWay: string[] = [];
+  /**
+   * Those the layer lacks: for a store where that removes them. Not a key that was reset and never seen stored: a store
+   * told that it is gone may write its part anew, over what another tab has put there.
+   */
+  const missingFrom = (layer: Layer): string[] => [...stored].filter((key) => !Object.hasOwn(layer, key) && !layers.keepsMissing?.(key));
   const unsubs: (() => void)[] = [];
 
   const apply = (layer: Layer) => {
@@ -101,10 +105,12 @@ export function persist(
         const removed = missingFrom(snapshot);
         for (const key of gone) given[key] = UNSET;
         remember(given);
-        for (const key of Object.keys(snapshot)) stored.add(key);
+        // Before the save, not after: what is pushed meanwhile may have such a key again.
+        for (const key of [...removed, ...gone]) stored.delete(key);
+        underWay = Object.keys(snapshot);
+        for (const key of underWay) stored.add(key);
         try {
           await layers.save(given, { removed });
-          for (const key of [...removed, ...gone]) stored.delete(key);
           // Only a save of exactly the current layer makes it "saved", with every key that was reset.
           if (!stopped && sameLayer(settings.getState().layer, snapshot) && removedHere().every((key) => gone.includes(key))) {
             applying = true;
@@ -115,12 +121,14 @@ export function persist(
             }
           }
         } catch (err) {
+          for (const key of [...removed, ...gone]) stored.add(key);
           onError(err);
           break; // left dirty; the next change tries again
         }
       } while (again && !stopped);
     })().finally(() => {
       saving = undefined;
+      underWay = [];
     });
     return saving;
   };
@@ -136,7 +144,7 @@ export function persist(
       }
       // Also when it is back to what was saved last: the save under way writes something else.
       // And when a key is reset to what was saved last, which lacks it: a save that failed may have stored it.
-      if (saving || settings.getState().dirty.length || removedHere().length) void saveLatest();
+      if (saving || settings.getState().dirty.length || removedHere().length || missingFrom(settings.getState().layer).length) void saveLatest();
     }),
   );
 
@@ -174,7 +182,7 @@ export function persist(
           if (stopped) return;
           if (isOwnEcho(layer)) return; // our own save, echoed back
           remember(layer);
-          for (const key of Object.keys(layer)) stored.add(key);
+          stored = new Set([...Object.keys(layer), ...underWay]);
           apply(layer);
         }),
       );

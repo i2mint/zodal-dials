@@ -309,12 +309,36 @@ describe('the store is told which keys are gone (#82)', () => {
     layers.fail = true;
     settings.set('size', 2);
     await p.flush();
-    settings.reset('size');
-    await p.flush();
     layers.fail = false;
-    settings.set('name', 'b');
+    settings.reset('size'); // back to what was saved last, and written all the same
     await p.flush();
     expect(layers.size).toEqual({});
+    expect(layers.removed).toEqual([[], ['size']]);
+  });
+
+  it('one that was never seen stored is not named: the store may have been written by another tab', async () => {
+    const { settings, layers, p } = await start({});
+    settings.reset('size');
+    layers.size = { size: 7 };
+    settings.set('name', 'b');
+    await p.flush();
+    expect([layers.size, layers.removed]).toEqual([{ size: 7 }, [[]]]);
+  });
+
+  it('nor is one that a push no longer has; one that is pushed during a save without it is', async () => {
+    const { settings, layers, p } = await start({ size: 5 });
+    layers.size = {};
+    layers.listener!({ name: 'a' });
+    settings.set('name', 'b');
+    await p.flush();
+    expect(layers.removed).toEqual([[]]);
+    layers.listener!({ size: 5 });
+    settings.reset('size'); // the save of this is under way
+    layers.size = { size: 7 };
+    layers.listener!({ size: 7 });
+    await p.flush();
+    settings.setLayer({ name: 'c' });
+    await p.flush();
     expect(layers.removed.at(-1)).toEqual(['size']);
   });
 });

@@ -156,8 +156,13 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
         }
       }
       const { config: configPart, secrets: secretPart } = splitBySensitivity(given, sensitivityFor);
-      // Without a key of its own, the config store is written only when one of them is said to be gone.
-      const hasConfigPart = Object.keys(configPart).length > 0 || (saveOptions?.removed ?? []).some((key) => sensitivityFor(key) !== 'secret' && !config.keepsMissing?.(key));
+      // Without a key of its own, the config store is written only when one that it holds is said to be gone.
+      const gone = (saveOptions?.removed ?? []).filter((key) => sensitivityFor(key) !== 'secret' && !config.keepsMissing?.(key));
+      const holds = async (keys: string[]) => {
+        const held = keys.length > 0 ? await config.load() : {};
+        return keys.some((key) => Object.hasOwn(held, key));
+      };
+      const hasConfigPart = Object.keys(configPart).length > 0 || (await holds(gone));
       if (hasConfigPart && !config.save) {
         throw new Error('@zodal/dials-store-secret: the config store is read-only; cannot persist non-secret settings');
       }

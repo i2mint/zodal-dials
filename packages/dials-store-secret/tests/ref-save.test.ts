@@ -241,6 +241,15 @@ describe('the last public setting is taken out (#82)', () => {
     expect(given).toHaveLength(2);
   });
 
+  it('leaves the config store alone when it does not hold what is named, so a read-only one still takes secrets', async () => {
+    const { store, secrets, config } = await start();
+    await store.save!({ apiKey: 'TWO' }, { removed: ['lang'] });
+    expect(config.kept()).toEqual({ theme: 'dark' });
+    delete config.store.save;
+    await store.save!({ apiKey: 'THREE' }, { removed: ['lang'] });
+    expect(await revealSetting(secrets, 'apiKey')).toBe('THREE');
+  });
+
   it('a config store that cannot be written refuses it', async () => {
     const { store, config } = await start();
     delete config.store.save;

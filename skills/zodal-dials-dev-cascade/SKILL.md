@@ -258,7 +258,8 @@ interface LayerStore {
   readonly scope: string;
   getCapabilities(): LayerStoreCapabilities;
   load(): Promise<Layer>;
-  save?(layer: Layer): Promise<void>;                                      // present only when writable
+  save?(layer: Layer, options?: { removed?: readonly SettingKey[] }): Promise<void>; // present only when writable; `removed`: the keys that are gone
+  keepsMissing?(key: SettingKey): boolean;                                // whether a save keeps a key that the layer lacks
   subscribe?(onChange: (layer: Layer) => void): () => void;               // present only when watchable
 }
 ```
