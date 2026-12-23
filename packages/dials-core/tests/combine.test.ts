@@ -495,6 +495,21 @@ describe('concealSecrets: what Object.keys does not name, and many objects that 
     expect(concealSecrets(plain as never, byName)).toBe(plain);
   });
 
+  it('300 objects that all lead to each other: they are copied once, not for each key that one side has', () => {
+    const nodes: Record<string, unknown>[] = Array.from({ length: 300 }, () => ({}));
+    for (const node of nodes) nodes.forEach((other, i) => (node[`to${i}`] = other));
+    const tree = (depth: number): Record<string, unknown> => (depth ? { to1: tree(depth - 1), to2: tree(depth - 1), to3: 0 } : {});
+    const from = performance.now();
+    const { value } = combine({ v: nodes[0]! } as never, { v: {} });
+    const { conflicts } = combine({ v: nodes[0]! } as never, { v: tree(6) } as never);
+    expect(performance.now() - from).toBeLessThan(4000);
+    const copy = (value.v as Record<string, Record<string, unknown>>).to1!;
+    expect(copy).not.toBe(nodes[1]);
+    expect(copy.to1).toBe(copy);
+    expect((value.v as Record<string, unknown>).to2).toBe(copy.to2);
+    expect(conflicts).toHaveLength(63);
+  });
+
   it('300 objects that all lead to each other: a name that leads to one met before is not judged', () => {
     const count = 300;
     const nodes: Record<string, unknown>[] = Array.from({ length: count }, () => ({ apiKey: 'PLAIN' }));

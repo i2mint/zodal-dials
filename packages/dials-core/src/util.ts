@@ -30,11 +30,12 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
 /**
  * Structural deep clone of JSON-shaped values (objects, arrays, primitives). Proto-safe. What leads back into
  * itself does so in the copy too, once. Anything else met twice is copied twice, so a change to one place stays there.
+ * Give the same `looped` to several calls when they copy parts of one value: what leads back into itself is then copied
+ * once for all of them, not whole for each part.
  */
-export function deepClone<T>(v: T): T {
-  /** The copy of each object the walk is inside of, and of each that led back into one of these (or holds one that did). */
+export function deepClone<T>(v: T, looped = new Map<unknown, unknown>()): T {
+  /** The copy of each object the walk is inside of; `looped`: of each that led back into one of these (or holds one that did). */
   const inside = new Map<unknown, unknown>();
-  const looped = new Map<unknown, unknown>();
   let loops = 0;
   const copy = (x: unknown): unknown => {
     const isList = Array.isArray(x);

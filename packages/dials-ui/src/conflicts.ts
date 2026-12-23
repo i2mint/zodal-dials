@@ -321,11 +321,12 @@ function inFull(root: unknown): string {
       if (value instanceof Set) return named(`{${[...value].map(write).join(',')}}`);
       const numbers = numbersIn(value);
       if (numbers !== undefined) return named(`[${numbers}]`);
-      const body = `{${Object.entries({ ...fileFacts(value), ...value }).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
       const proto: unknown = Object.getPrototypeOf(value);
-      if (proto === null || proto === Object.prototype) return body;
-      const own = String(value); // a `URL`, a `RegExp`: it says what it is
-      return own.startsWith('[object ') ? named(body) : own;
+      const isPlain = proto === null || proto === Object.prototype;
+      const own = isPlain ? undefined : String(value); // a `URL`, a `RegExp`: it says what it is
+      if (own !== undefined && !own.startsWith('[object ')) return own; // before what it holds is numbered
+      const body = `{${Object.entries({ ...fileFacts(value), ...value }).map(([k, v]) => `${JSON.stringify(k)}:${write(v)}`).join(',')}}`;
+      return isPlain ? body : named(body);
     } catch {
       return 'unreadable value';
     } finally {
