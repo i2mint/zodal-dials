@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { combine, resolveConflicts } from '@zodal/dials-core';
-import type { Layer, LayerStore, Sensitivity } from '@zodal/dials-core';
+import type { Layer, LayerStore, SecretBackend, Sensitivity } from '@zodal/dials-core';
 import { createMemorySecretBackend, createSensitiveSettingsProvider, revealSetting } from '../src/index.js';
 
 const sensitivityFor = (key: string): Sensitivity => (key === 'apiKey' ? 'secret' : 'public');
@@ -79,5 +79,53 @@ describe('saving back what was loaded', () => {
     expect(loaded).toEqual({ apiKey: 'PUB', theme: 'light' });
     await later.save!(loaded);
     expect(config.kept()).toEqual({ apiKey: 'PUB', theme: 'light' });
+  });
+});
+
+/** A backend whose refs carry a field only while the secret is set, and that can be locked. */
+function fieldedBackend() {
+  const inner = createMemorySecretBackend();
+  const state = { version: 1, locked: false };
+  const get: SecretBackend['get'] = async (key) => {
+    if (state.locked) throw new Error('locked');
+    const ref = await inner.get(key);
+    return ref.isSet ? { ...ref, version: state.version } : ref;
+  };
+  return { backend: { ...inner, get }, state };
+}
+
+async function fielded() {
+  const { backend, state } = fieldedBackend();
+  const config = configStore();
+  const store = createSensitiveSettingsProvider({ config: config.store, secrets: backend, sensitivityFor });
+  await store.save!({ apiKey: 'REAL', theme: 'light' });
+  return { store, backend, state, config };
+}
+
+describe('a backend with its own ref fields', () => {
+  it('saves a loaded layer after another writer deleted or changed the secret', async () => {
+    const { store, backend, state, config } = await fielded();
+    const loaded = await store.load();
+    state.version = 2;
+    await store.save!({ ...loaded, theme: 'a' });
+    await backend.delete('apiKey');
+    await store.save!({ ...(JSON.parse(JSON.stringify(loaded)) as Layer), theme: 'b' });
+    expect(config.kept()).toEqual({ theme: 'b' });
+    expect(await backend.reveal('apiKey')).toBeUndefined();
+  });
+
+  it('saves a theme while the backend is locked', async () => {
+    const { store, state, config } = await fielded();
+    const loaded = await store.load();
+    state.locked = true;
+    await store.save!({ ...loaded, theme: 'dark' });
+    expect(config.kept()).toEqual({ theme: 'dark' });
+  });
+
+  it.each([{ masked: 'NEW' }, { version: 'NEW' }])('refuses a ref changed in %o', async (change) => {
+    const { store, backend } = await fielded();
+    const loaded = await store.load();
+    await expect(store.save!({ apiKey: { ...(loaded.apiKey as object), ...change } as never })).rejects.toThrow('SecretRef');
+    expect(await revealSetting(backend, 'apiKey')).toBe('REAL');
   });
 });

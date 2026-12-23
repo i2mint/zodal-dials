@@ -164,7 +164,9 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   /** The combined value at `path`, or `ABSENT` when nothing is to be kept there (a conflict, or an intersection with no overlap). */
   const ABSENT = Symbol('absent');
   const both = (path: string[], va: SettingValue, vb: SettingValue): unknown => {
-    const strategy = options.strategyFor?.(path) ?? (isPlainObject(va) && isPlainObject(vb) ? 'merge' : 'conflict');
+    // A `SecretRef` is one value: two that differ are one conflict, never one per field.
+    const objects = isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb);
+    const strategy = options.strategyFor?.(path) ?? (objects ? 'merge' : 'conflict');
     if (typeof strategy === 'function') {
       const answer = strategy(deepClone(va), deepClone(vb), mode);
       if (typeof answer !== 'object' || answer === null) throw new TypeError(`combine: the strategy at '${pathKey(path)}' must answer { value } or { conflict: true }`);
@@ -177,10 +179,11 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
     }
     switch (strategy) {
       case 'merge': {
-        if (!isPlainObject(va) || !isPlainObject(vb)) break; // not two objects: they either agree or clash
-        const merged = mapping(path, va, vb);
+        if (!objects) break; // not two objects: they either agree or clash
+        const [ma, mb] = [va as Record<string, unknown>, vb as Record<string, unknown>];
+        const merged = mapping(path, ma, mb);
         // an intersection of two objects that share nothing keeps nothing (not an empty object)
-        if (mode === 'intersection' && Object.keys(merged).length === 0 && (Object.keys(va).length > 0 || Object.keys(vb).length > 0)) return ABSENT;
+        if (mode === 'intersection' && Object.keys(merged).length === 0 && (Object.keys(ma).length > 0 || Object.keys(mb).length > 0)) return ABSENT;
         return merged;
       }
       case 'set': {
