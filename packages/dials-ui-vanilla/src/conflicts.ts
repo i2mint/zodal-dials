@@ -180,7 +180,8 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
       Array.from(root.querySelectorAll<HTMLElement>('[data-focus]')).filter((node) => !(node as HTMLButtonElement).disabled);
     const rows = new Map(Array.from(body.querySelectorAll('.zodal-dials-conflict'), (row) => [row.getAttribute('data-id')!, row]));
     // A row before a button over several: one more Enter there would answer for them all.
-    const row = near.map((id) => rows.get(id)).find((found) => found !== undefined) ?? rows.values().next().value;
+    // A row with nothing to press (both its sides refused) is passed over.
+    const row = [...near.map((id) => rows.get(id)), ...rows.values()].find((found) => found !== undefined && controls(found).length > 0);
     const next =
       controls(element).find((node) => node.getAttribute('data-focus') === focused) ?? (row && controls(row)[0]) ?? controls(body)[0];
     if (next) return next.focus();
