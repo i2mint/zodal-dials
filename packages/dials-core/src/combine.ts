@@ -16,6 +16,7 @@
  * for anything else):
  *
  * - `'merge'`: two objects combine key by key (union: every key of either; intersection: only the keys of both);
+ *   one that holds itself is one value, as in `'conflict'`;
  * - `'conflict'`: equal values agree; different ones are a conflict (a scalar, a whole list, a whole object);
  * - `'set'`: two arrays as sets (union: the items of either; intersection: the items of both), never a conflict;
  * - `'ordered'`: two arrays whose shared items must appear in the same order, else a conflict; a union puts
@@ -32,7 +33,7 @@
  * values. `value` is the data to apply: a secret both sides agree on, or only one has, is in it as given.
  */
 
-import { deepClone, deepEqual, isPlainObject } from './util.js';
+import { deepClone, deepEqual, holdsItself, isPlainObject } from './util.js';
 import { isSecretRef } from './model.js';
 import type { MergeStrategy, SecretRef, Sensitivity, SettingKey, SettingValue } from './model.js';
 import { concealSecrets } from './conceal.js';
@@ -147,9 +148,17 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   const sources: readonly [string, string] = options.sources ? [options.sources[0], options.sources[1]] : ['a', 'b'];
   if (sources[0] === sources[1] || sources[0] === 'b' || sources[1] === 'a') throw new TypeError(`combine: the two sources must be different names, and not 'b' for the first or 'a' for the second (got '${sources[0]}', '${sources[1]}')`);
   const conflicts: CombineConflict[] = [];
+  /** The copies of what leads back into itself, in the value and in the conflicts: made once, not for each key that leads there. */
+  const [inValue, inConflicts] = [new Map<unknown, unknown>(), new Map<unknown, unknown>()];
+  const loops = new Map<unknown, boolean>();
+  const isLoop = (v: unknown): boolean => {
+    const known = loops.get(v) ?? holdsItself(v);
+    loops.set(v, known);
+    return known;
+  };
 
   const conflict = (path: string[], va: SettingValue, vb: SettingValue, reason: CombineConflict['reason'] = 'different'): void => {
-    const real = { a: deepClone(va), b: deepClone(vb) };
+    const real = { a: deepClone(va, inConflicts), b: deepClone(vb, inConflicts) };
     const shown = { a: shownAt(path, real.a), b: shownAt(path, real.b) };
     const masked = !Object.is(shown.a, real.a) || !Object.is(shown.b, real.b);
     const c: CombineConflict = { path, key: pathKey(path), ...shown, sources, reason, ...(masked ? { masked } : {}) };
@@ -165,8 +174,9 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   const ABSENT = Symbol('absent');
   const both = (path: string[], va: SettingValue, vb: SettingValue): unknown => {
     // A `SecretRef` is one value: two that differ are one conflict, never one per field.
-    const objects = isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb);
-    const strategy = options.strategyFor?.(path) ?? (objects ? 'merge' : 'conflict');
+    // So are two objects that both hold themselves: they have no last key to merge.
+    const areObjects = (): boolean => isPlainObject(va) && isPlainObject(vb) && !isSecretRef(va) && !isSecretRef(vb) && !(isLoop(va) && isLoop(vb));
+    const strategy = options.strategyFor?.(path) ?? 'merge';
     if (typeof strategy === 'function') {
       const answer = strategy(deepClone(va), deepClone(vb), mode);
       if (typeof answer !== 'object' || answer === null) throw new TypeError(`combine: the strategy at '${pathKey(path)}' must answer { value } or { conflict: true }`);
@@ -179,7 +189,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
     }
     switch (strategy) {
       case 'merge': {
-        if (!objects) break; // not two objects: they either agree or clash
+        if (!areObjects()) break; // not two objects: they either agree or clash
         const [ma, mb] = [va as Record<string, unknown>, vb as Record<string, unknown>];
         const merged = mapping(path, ma, mb);
         // an intersection of two objects that share nothing keeps nothing (not an empty object)
@@ -204,7 +214,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
       case 'conflict':
         break;
     }
-    if (deepEqual(va, vb)) return deepClone(va);
+    if (deepEqual(va, vb)) return deepClone(va, inValue);
     conflict(path, va, vb);
     return ABSENT;
   };
@@ -220,7 +230,7 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
         const v = both(here, ma[key], mb[key]);
         if (v !== ABSENT) setOwn(out, key, v);
       } else if (mode === 'union') {
-        setOwn(out, key, deepClone(inA ? ma[key] : mb[key]));
+        setOwn(out, key, deepClone(inA ? ma[key] : mb[key], inValue));
       }
     }
     return out;
@@ -229,10 +239,16 @@ export function combine(a: Record<SettingKey, SettingValue>, b: Record<SettingKe
   return { value: mapping([], a, b), conflicts };
 }
 
-/** Every `SecretRef` in plain data. */
-function refsIn(v: unknown): SecretRef[] {
-  if (isSecretRef(v)) return [v];
-  return Array.isArray(v) || isPlainObject(v) ? Object.values(v).flatMap(refsIn) : [];
+/** Every `SecretRef` in plain data (one that is there twice, maybe once). */
+function refsIn(value: unknown): SecretRef[] {
+  const met = new Set<unknown>();
+  const read = (v: unknown): SecretRef[] => {
+    if (isSecretRef(v)) return [v];
+    if ((!Array.isArray(v) && !isPlainObject(v)) || met.has(v)) return [];
+    met.add(v);
+    return Object.values(v).flatMap(read);
+  };
+  return read(value);
 }
 
 function pick(c: CombineConflict, choice: Exclude<ConflictChoice, undefined> | string): SettingValue {
