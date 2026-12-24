@@ -201,3 +201,74 @@ describe('a SecretRef of another store (#78)', () => {
     expect([provider.keepsMissing!('apiKey'), provider.keepsMissing!('theme')]).toEqual([true, false]);
   });
 });
+
+describe('the last public setting is taken out (#82)', () => {
+  const start = async (config = configStore()) => {
+    const secrets = createMemorySecretBackend();
+    const store = createSensitiveSettingsProvider({ config: config.store, secrets, sensitivityFor });
+    await store.save!({ apiKey: 'REAL', theme: 'dark' });
+    return { store, secrets, config };
+  };
+
+  it('is removed from the config store when `removed` names it, and the secret stays', async () => {
+    const { store, secrets, config } = await start();
+    const { apiKey } = await store.load();
+    await store.save!({ apiKey: apiKey! }, { removed: ['theme'] });
+    expect(config.kept()).toEqual({});
+    expect(await revealSetting(secrets, 'apiKey')).toBe('REAL');
+  });
+
+  it('stays when a layer of secrets only says nothing about it, or names a secret', async () => {
+    const { store, config } = await start();
+    await store.save!({ apiKey: 'NEW' });
+    await store.save!({}, { removed: ['apiKey'] });
+    expect(config.kept()).toEqual({ theme: 'dark' });
+  });
+
+  it('tells a config store that splits its layer too, and leaves alone one that keeps what is missing', async () => {
+    const config = configStore();
+    const given: unknown[] = [];
+    const { save } = config.store;
+    config.store.save = async (layer, options) => {
+      given.push([layer, options]);
+      await save!(layer);
+    };
+    const { store } = await start(config);
+    await store.save!({}, { removed: ['theme'] });
+    expect(given.at(-1)).toEqual([{}, { removed: ['theme'] }]);
+    config.store.keepsMissing = () => true;
+    await store.save!({}, { removed: ['theme'] });
+    expect(given).toHaveLength(2);
+  });
+
+  it('leaves the config store alone when it does not hold what is named, so a read-only one still takes secrets', async () => {
+    const { store, secrets, config } = await start();
+    await store.save!({ apiKey: 'TWO' }, { removed: ['lang'] });
+    expect(config.kept()).toEqual({ theme: 'dark' });
+    delete config.store.save;
+    await store.save!({ apiKey: 'THREE' }, { removed: ['lang'] });
+    expect(await revealSetting(secrets, 'apiKey')).toBe('THREE');
+  });
+
+  it('is removed also from a config store that cannot say what it holds', async () => {
+    const { store, config } = await start();
+    config.store.getCapabilities = () => ({ readable: false, writable: true, watchable: false });
+    config.store.load = async () => ({});
+    await store.save!({}, { removed: ['theme'] });
+    expect(config.kept()).toEqual({});
+  });
+
+  it('one that can be neither read nor written holds nothing of this, and secrets are still stored', async () => {
+    const { store, secrets, config } = await start();
+    config.store.getCapabilities = () => ({ readable: false, writable: false, watchable: false });
+    delete config.store.save;
+    await store.save!({ apiKey: 'TWO' }, { removed: ['theme'] });
+    expect(await revealSetting(secrets, 'apiKey')).toBe('TWO');
+  });
+
+  it('a config store that cannot be written refuses it', async () => {
+    const { store, config } = await start();
+    delete config.store.save;
+    await expect(store.save!({}, { removed: ['theme'] })).rejects.toThrow('read-only');
+  });
+});

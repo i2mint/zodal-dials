@@ -35,7 +35,7 @@ export interface SettingsState {
   scopes: ScopedLayer[];
   /** Keys whose editable-layer value differs from the last saved baseline. */
   dirty: SettingKey[];
-  /** Keys that were `reset` since the editable layer was last marked saved, and not set again. `persist` tells them to a store that keeps what a layer lacks. */
+  /** Keys that were `reset` since the editable layer was last marked saved, and not set again. `persist` gives them as `UNSET` to a store that keeps what a layer lacks. */
   removed: SettingKey[];
   /** Validation of the (unmasked) effective values. */
   validation: ConstraintResult;

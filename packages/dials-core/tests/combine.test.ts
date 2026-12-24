@@ -559,3 +559,17 @@ describe('two sides loaded from different stores (#78)', () => {
     expect(conflicts.map((c) => [c.key, c.reason])).toEqual([['net.pin', 'secret']]);
   });
 });
+
+describe('values that `===` or `every` misjudge (#83)', () => {
+  it('NaN on both sides is one value', () => {
+    expect(combine({ v: NaN, l: [NaN], o: { n: NaN } }, { v: NaN, l: [NaN], o: { n: NaN } })).toEqual({ value: { v: NaN, l: [NaN], o: { n: NaN } }, conflicts: [] });
+    expect(combine({ v: NaN }, { v: 0 }).conflicts).toHaveLength(1);
+    expect(combine({ v: 0 }, { v: -0 }).conflicts).toEqual([]);
+  });
+
+  it('a hole in a list is not equal to a value, on either side', () => {
+    const holed = [, 1]; // eslint-disable-line no-sparse-arrays
+    for (const [a, b] of [[holed, [5, 1]], [[5, 1], holed]]) expect(combine({ v: a }, { v: b }).conflicts).toMatchObject([{ key: 'v', a, b }]);
+    expect(combine({ v: holed }, { v: [, 1] }).conflicts).toEqual([]); // eslint-disable-line no-sparse-arrays
+  });
+});

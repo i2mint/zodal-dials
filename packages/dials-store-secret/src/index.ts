@@ -16,10 +16,15 @@
  * Cross-store `save` is best-effort, not atomic: secrets are written first, so a secret-write failure
  * aborts before the visible config part is committed. A read-only config store causes `save` to throw
  * (rather than silently drop) when there is a non-secret part to persist.
+ *
+ * A layer of secrets only leaves the config store as it is: it may say nothing about the rest. When the last
+ * non-secret key was taken out, name it in `save(layer, { removed: [key] })` (`persist` does), and the config store is emptied:
+ * also of a key that another writer put there meanwhile, as with every save of a whole layer. One that is not
+ * `readable` is emptied without a look at what it holds.
  */
 
 import { isSecretRef, isUnset, makeSecretRef, splitBySensitivity } from '@zodal/dials-core';
-import type { Layer, LayerStore, LayerStoreCapabilities, SecretBackend, SecretRef, Sensitivity, SettingKey } from '@zodal/dials-core';
+import type { Layer, LayerSaveOptions, LayerStore, LayerStoreCapabilities, SecretBackend, SecretRef, Sensitivity, SettingKey } from '@zodal/dials-core';
 
 /** An in-memory `SecretBackend` (reference implementation; dev/test). Holds string blobs in a Map. */
 export function createMemorySecretBackend(initial: Record<SettingKey, string> = {}): SecretBackend {
@@ -139,7 +144,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       return layer;
     },
 
-    async save(layer: Layer): Promise<void> {
+    async save(layer: Layer, saveOptions?: LayerSaveOptions): Promise<void> {
       // A SecretRef is what `load` put there for a stored secret: it holds no value to store. Any other
       // one (moved, nested, or with a new value merged into it) would lose a secret: refuse the whole
       // save before anything is written.
@@ -153,7 +158,15 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
         }
       }
       const { config: configPart, secrets: secretPart } = splitBySensitivity(given, sensitivityFor);
-      const hasConfigPart = Object.keys(configPart).length > 0;
+      // Without a key of its own, the config store is written only when one that it holds is said to be gone.
+      const gone = (saveOptions?.removed ?? []).filter((key) => sensitivityFor(key) !== 'secret' && !config.keepsMissing?.(key));
+      const holds = async (keys: string[]) => {
+        if (keys.length === 0) return false;
+        if (!config.getCapabilities().readable) return config.save !== undefined; // it cannot say: taken at the caller's word
+        const held = await config.load();
+        return keys.some((key) => Object.hasOwn(held, key));
+      };
+      const hasConfigPart = Object.keys(configPart).length > 0 || (await holds(gone));
       if (hasConfigPart && !config.save) {
         throw new Error('@zodal/dials-store-secret: the config store is read-only; cannot persist non-secret settings');
       }
@@ -168,7 +181,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       }
       // A secret stored before its setting was classed otherwise.
       for (const [key, value] of Object.entries(configPart)) if (isUnset(value) && known.has(key)) await secrets.delete(key);
-      if (hasConfigPart) await config.save?.(configPart);
+      if (hasConfigPart) await config.save?.(configPart, saveOptions);
     },
   };
 }

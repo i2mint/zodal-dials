@@ -18,6 +18,15 @@ export interface LayerStoreCapabilities {
   watchable: boolean;
 }
 
+/** What `save` is told besides the layer. */
+export interface LayerSaveOptions {
+  /**
+   * Keys that were in the layer and are not any more. A store that writes the whole layer can ignore it; one that
+   * splits it needs it to tell a part that became empty from one the layer says nothing about.
+   */
+  removed?: readonly SettingKey[];
+}
+
 /** A source/sink for a single scope's layer. */
 export interface LayerStore {
   /** The scope id this store provides a layer for (e.g. 'env', 'user', 'workspace'). */
@@ -27,7 +36,7 @@ export interface LayerStore {
   /** Load the current layer from the backing source. */
   load(): Promise<Layer>;
   /** Persist a layer to the backing source (present only when `writable`). */
-  save?(layer: Layer): Promise<void>;
+  save?(layer: Layer, options?: LayerSaveOptions): Promise<void>;
   /**
    * Whether `save` leaves what is stored under `key` when the layer lacks it, so that only `UNSET` removes it
    * (a file edited in place, a secret). Without this method, a layer that lacks a key is taken to remove it.

@@ -248,3 +248,134 @@ describe('reset under a store that keeps what a layer lacks (#78)', () => {
     expect(layers.data).toEqual({ name: 'b', size: 7 });
   });
 });
+
+describe('the store is told which keys are gone (#82)', () => {
+  /** As a store of secrets: `name` goes elsewhere, and `size` is written only when the layer has it, or it is said to be gone. */
+  function splittingStore(initial: Layer = {}) {
+    const store = {
+      scope: 'user',
+      size: { ...initial } as Layer,
+      removed: [] as (readonly string[] | undefined)[],
+      fail: false,
+      /** A save waits for this. */
+      hold: undefined as Promise<void> | undefined,
+      listener: undefined as ((layer: Layer) => void) | undefined,
+      getCapabilities: () => ({ readable: true, writable: true, watchable: true }),
+      keepsMissing: (key: string) => key === 'name',
+      load: async () => ({ ...store.size }),
+      save: async (layer: Layer, options?: { removed?: readonly string[] }) => {
+        store.removed.push(options?.removed);
+        if ('size' in layer) store.size = { size: layer.size };
+        else if (options?.removed?.includes('size')) store.size = {};
+        await store.hold;
+        if (store.fail) throw new Error('quota');
+      },
+      subscribe: (f: (layer: Layer) => void) => {
+        store.listener = f;
+        return () => {};
+      },
+    };
+    return store;
+  }
+  const start = async (initial: Layer) => {
+    const settings = createSettingsStore(dials, { layer: {} });
+    const layers = splittingStore(initial);
+    const p = persist(settings, layers, { onError: () => {} });
+    await p.ready;
+    return { settings, layers, p };
+  };
+
+  it('a reset of the only one it keeps is stored, and named once', async () => {
+    const { settings, layers, p } = await start({ size: 5 });
+    settings.reset('size');
+    await p.flush();
+    expect(await layers.load()).toEqual({});
+    settings.set('name', 'b');
+    await p.flush();
+    expect(layers.removed).toEqual([['size'], []]);
+  });
+
+  it('so is one that a new layer lacks, or that came from another tab', async () => {
+    const { settings, layers, p } = await start({ size: 5 });
+    settings.setLayer({ name: 'b' });
+    await p.flush();
+    expect(layers.size).toEqual({});
+    layers.size = { size: 7 };
+    layers.listener!({ size: 7 });
+    settings.setLayer({});
+    await p.flush();
+    expect(layers.size).toEqual({});
+  });
+
+  it('one that a failed save may have stored is named until a save succeeds', async () => {
+    const { settings, layers, p } = await start({});
+    layers.fail = true;
+    settings.set('size', 2);
+    await p.flush();
+    layers.fail = false;
+    settings.reset('size'); // back to what was saved last, and written all the same
+    await p.flush();
+    expect(layers.size).toEqual({});
+    expect(layers.removed).toEqual([[], ['size']]);
+  });
+
+  it('one that was never seen stored is not named: the store may have been written by another tab', async () => {
+    const { settings, layers, p } = await start({});
+    settings.reset('size');
+    layers.size = { size: 7 };
+    settings.set('name', 'b');
+    await p.flush();
+    expect([layers.size, layers.removed]).toEqual([{ size: 7 }, [[]]]);
+  });
+
+  it('one whose reset could not be saved is named again', async () => {
+    const { settings, layers, p } = await start({ size: 5 });
+    layers.fail = true;
+    settings.reset('size');
+    await p.flush();
+    layers.fail = false;
+    settings.set('name', 'b');
+    await p.flush();
+    expect(layers.removed).toEqual([['size'], ['size']]);
+  });
+
+  it('one that a push no longer has is not named', async () => {
+    const { settings, layers, p } = await start({ size: 5 });
+    layers.size = {};
+    layers.listener!({ name: 'a' });
+    settings.set('name', 'b');
+    await p.flush();
+    expect(layers.removed).toEqual([[]]);
+  });
+
+  /** Start a save by `edit`, and end it after `meanwhile`. */
+  const during = async (layers: ReturnType<typeof splittingStore>, p: { flush(): Promise<void> }, edit: () => void, meanwhile: () => void) => {
+    let release = () => {};
+    layers.hold = new Promise((done) => { release = done; });
+    const before = layers.removed.length;
+    edit();
+    expect(layers.removed).toHaveLength(before + 1); // the save is under way
+    meanwhile();
+    layers.hold = undefined;
+    release();
+    await p.flush();
+  };
+
+  it('one that is pushed during the save that takes it out is named by the next save without it', async () => {
+    const { settings, layers, p } = await start({ size: 5 });
+    await during(layers, p, () => settings.reset('size'), () => layers.listener!({ size: 6 }));
+    settings.setLayer({ name: 'c' });
+    await p.flush();
+    expect(layers.removed.at(-1)).toEqual(['size']);
+  });
+
+  it('one that a save under way stores is known, also after a push that lacks it', async () => {
+    const { settings, layers, p } = await start({});
+    await during(layers, p, () => settings.set('size', 2), () => {
+      layers.listener!({ name: 'a' });
+      settings.reset('size');
+    });
+    expect(layers.removed.at(-1)).toEqual(['size']);
+    expect(layers.size).toEqual({});
+  });
+});

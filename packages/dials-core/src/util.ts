@@ -57,7 +57,10 @@ export function deepClone<T>(v: T, looped = new Map<unknown, unknown>()): T {
   return copy(v) as T;
 }
 
-/** Structural deep equality for JSON-shaped values (key-order-insensitive), also of two that hold themselves. */
+/**
+ * Structural deep equality for JSON-shaped values (key-order-insensitive), also of two that hold themselves. `NaN`
+ * equals itself, and a hole in an array is read as `undefined`.
+ */
 export function deepEqual(a: unknown, b: unknown): boolean {
   /** The pairs compared so far: the first that differs ends it all, so one met again is equal, or about to be told. */
   const met = new Map<unknown, Set<unknown>>();
@@ -69,9 +72,13 @@ export function deepEqual(a: unknown, b: unknown): boolean {
     return false;
   };
   const same = (x: unknown, y: unknown): boolean => {
-    if (x === y) return true;
+    if (x === y || Object.is(x, y)) return true; // `NaN` is itself; `0` and `-0` are one value
     if (Array.isArray(x) && Array.isArray(y)) {
-      return x.length === y.length && (isMet(x, y) || x.every((item, i) => same(item, y[i])));
+      if (x.length !== y.length) return false;
+      if (isMet(x, y)) return true;
+      // A loop: `every` skips a hole, which would then equal anything.
+      for (let i = 0; i < x.length; i++) if (!same(x[i], y[i])) return false;
+      return true;
     }
     if (isPlainObject(x) && isPlainObject(y)) {
       const xk = Object.keys(x);
