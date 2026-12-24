@@ -18,7 +18,8 @@
  * (rather than silently drop) when there is a non-secret part to persist.
  *
  * A layer of secrets only leaves the config store as it is: it may say nothing about the rest. When the last
- * non-secret key was taken out, name it in `save(layer, { removed: [key] })` (`persist` does), and the config store is emptied.
+ * non-secret key was taken out, name it in `save(layer, { removed: [key] })` (`persist` does), and the config store is emptied:
+ * also of a key that another writer put there meanwhile, as with every save of a whole layer.
  */
 
 import { isSecretRef, isUnset, makeSecretRef, splitBySensitivity } from '@zodal/dials-core';
@@ -159,7 +160,9 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       // Without a key of its own, the config store is written only when one that it holds is said to be gone.
       const gone = (saveOptions?.removed ?? []).filter((key) => sensitivityFor(key) !== 'secret' && !config.keepsMissing?.(key));
       const holds = async (keys: string[]) => {
-        const held = keys.length > 0 ? await config.load() : {};
+        if (keys.length === 0) return false;
+        if (!config.getCapabilities().readable) return true; // it cannot say: taken at the caller's word
+        const held = await config.load();
         return keys.some((key) => Object.hasOwn(held, key));
       };
       const hasConfigPart = Object.keys(configPart).length > 0 || (await holds(gone));

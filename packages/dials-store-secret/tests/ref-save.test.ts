@@ -250,6 +250,14 @@ describe('the last public setting is taken out (#82)', () => {
     expect(await revealSetting(secrets, 'apiKey')).toBe('THREE');
   });
 
+  it('is removed also from a config store that cannot say what it holds', async () => {
+    const { store, config } = await start();
+    config.store.getCapabilities = () => ({ readable: false, writable: true, watchable: false });
+    config.store.load = async () => ({});
+    await store.save!({}, { removed: ['theme'] });
+    expect(config.kept()).toEqual({});
+  });
+
   it('a config store that cannot be written refuses it', async () => {
     const { store, config } = await start();
     delete config.store.save;
