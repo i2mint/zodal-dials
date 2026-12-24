@@ -339,7 +339,7 @@ describe('the store is told which keys are gone (#82)', () => {
     expect(layers.removed).toEqual([['size'], ['size']]);
   });
 
-  it('nor is one that a push no longer has', async () => {
+  it('one that a push no longer has is not named', async () => {
     const { settings, layers, p } = await start({ size: 5 });
     layers.size = {};
     layers.listener!({ name: 'a' });

@@ -258,6 +258,14 @@ describe('the last public setting is taken out (#82)', () => {
     expect(config.kept()).toEqual({});
   });
 
+  it('one that can be neither read nor written holds nothing of this, and secrets are still stored', async () => {
+    const { store, secrets, config } = await start();
+    config.store.getCapabilities = () => ({ readable: false, writable: false, watchable: false });
+    delete config.store.save;
+    await store.save!({ apiKey: 'TWO' }, { removed: ['theme'] });
+    expect(await revealSetting(secrets, 'apiKey')).toBe('TWO');
+  });
+
   it('a config store that cannot be written refuses it', async () => {
     const { store, config } = await start();
     delete config.store.save;
