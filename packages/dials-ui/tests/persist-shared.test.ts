@@ -1,0 +1,465 @@
+/** `persist` over a store that others write too, that is not always there, and under undo (#86). All settings are invented. */
+import { describe, it, expect } from 'vitest';
+import { z } from 'zod';
+import { UNSET, defineDials, isSecretRef, makeSecretRef } from '@zodal/dials-core';
+import type { Layer } from '@zodal/dials-core';
+import { applyLayerPatch, createSettingsStore, persist, recordLayerChange } from '../src/index.js';
+
+const dials = defineDials(
+  z.object({
+    theme: z.string().default('light'),
+    size: z.number().default(14),
+    lang: z.string().default('en'),
+    apiKey: z.string().optional().meta({ secret: true }),
+  }),
+);
+
+const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** One layer on a server that several tabs write whole, and that tells them all of each write. */
+function server(initial: Layer = {}) {
+  const listeners = new Set<(layer: Layer) => void>();
+  const s = {
+    layer: { ...initial } as Layer,
+    writes: 0,
+    loads: 0,
+    down: false,
+    /** Whether a tab hears of its own writes: a `storage` event does not tell the tab that wrote. */
+    echoes: true,
+    /** Resolves when every write so far was told. */
+    told: Promise.resolve() as Promise<unknown>,
+    /** What the server makes of a layer that it is given. */
+    keep: (layer: Layer): Layer => ({ ...layer }),
+    /** How long a write takes to get there, its answer to get back, and a push to arrive. */
+    wait: { write: 0, answer: 0, push: 0 },
+    /** Write as another tab does, one that hears nothing. */
+    put(layer: Layer) {
+      s.layer = { ...layer };
+      for (const f of listeners) f({ ...layer });
+    },
+    store() {
+      let mine: ((layer: Layer) => void) | undefined;
+      return {
+        scope: 'user',
+        getCapabilities: () => ({ readable: true, writable: true, watchable: true }),
+        load: async () => {
+          s.loads++;
+          if (s.down) throw new Error('offline');
+          return { ...s.layer };
+        },
+        save: async (layer: Layer) => {
+          const { write, answer, push } = s.wait;
+          if (write) await tick(write);
+          if (s.down) throw new Error('offline');
+          s.layer = s.keep(layer);
+          s.writes++;
+          const told = { ...s.layer };
+          const tell = () => {
+            for (const f of [...listeners]) if (s.echoes || f !== mine) f({ ...told });
+          };
+          s.told = Promise.all([s.told, push ? tick(push) : undefined]).then(tell); // in the order of the writes
+          if (answer) await tick(answer);
+        },
+        subscribe: (f: (layer: Layer) => void) => {
+          mine = f;
+          listeners.add(f);
+          return () => void listeners.delete(f);
+        },
+      };
+    },
+  };
+  return s;
+}
+
+async function tab(s: ReturnType<typeof server>, layer: Layer = {}) {
+  const settings = createSettingsStore(dials, { layer });
+  const errors: string[] = [];
+  const p = persist(settings, s.store(), { onError: (e) => errors.push((e as Error).message) });
+  await p.ready;
+  return { settings, p, errors, layer: () => settings.getState().layer, dirty: () => settings.getState().dirty };
+}
+/** Until nothing is under way in any of them. */
+const settle = async (...tabs: { p: { flush(): Promise<void> } }[]) => {
+  for (let i = 0; i < 4; i++) {
+    for (const t of tabs) await t.p.flush();
+    await tick(2);
+  }
+};
+
+describe('a first load that fails', () => {
+  const STORED = { theme: 'dark', size: 20, lang: 'fr' };
+
+  it('then an edit: it is put on top of what is stored', async () => {
+    const s = server(STORED);
+    s.down = true;
+    const a = await tab(s);
+    s.down = false;
+    a.settings.set('size', 21);
+    await settle(a);
+    expect(s.layer).toEqual({ ...STORED, size: 21 });
+    expect([a.layer(), a.dirty(), a.errors]).toEqual([{ ...STORED, size: 21 }, [], ['offline']]);
+  });
+
+  it('nothing is written while no load succeeds, and the edits stay unsaved', async () => {
+    const s = server(STORED);
+    s.down = true;
+    const a = await tab(s);
+    a.settings.set('size', 21);
+    await settle(a);
+    a.settings.set('theme', 'blue');
+    await settle(a);
+    expect([s.writes, a.errors.length, a.dirty().sort()]).toEqual([0, 3, ['size', 'theme']]);
+    s.down = false;
+    a.settings.set('size', 22);
+    await settle(a);
+    expect([s.layer, a.dirty()]).toEqual([{ theme: 'blue', size: 22, lang: 'fr' }, []]);
+  });
+
+  it('a reset made meanwhile is stored too', async () => {
+    const s = server(STORED);
+    s.down = true;
+    const a = await tab(s);
+    a.settings.set('size', 21);
+    await settle(a);
+    s.down = false;
+    a.settings.reset('theme');
+    await settle(a);
+    expect(s.layer).toEqual({ size: 21, lang: 'fr' });
+  });
+
+  it('a layer that was shown before the load does not replace what is stored', async () => {
+    const s = server(STORED);
+    s.down = true;
+    const a = await tab(s, { theme: 'shown first', size: 1 });
+    expect(a.layer()).toEqual({ theme: 'shown first', size: 1 });
+    s.down = false;
+    a.settings.set('size', 21);
+    await settle(a);
+    expect(s.layer).toEqual({ ...STORED, size: 21 });
+  });
+
+  it('nor when the first load succeeds after an edit; one put back to what was shown is an edit', async () => {
+    const s = server(STORED);
+    const settings = createSettingsStore(dials, { layer: { theme: 'shown first', lang: 'en' } });
+    const p = persist(settings, s.store());
+    settings.set('lang', 'de');
+    settings.set('lang', 'en');
+    await settle({ p });
+    expect(s.layer).toEqual({ theme: 'dark', size: 20, lang: 'en' });
+  });
+
+  it('a push shows that the store is back: it is loaded, without an edit', async () => {
+    const s = server(STORED);
+    s.down = true;
+    const a = await tab(s);
+    s.down = false;
+    s.put({ ...STORED, theme: 'blue' });
+    await settle(a);
+    expect([a.layer(), s.writes]).toEqual([{ ...STORED, theme: 'blue' }, 0]);
+  });
+
+  it('a store that throws at once is one that fails', async () => {
+    const s = server(STORED);
+    const store = s.store();
+    const { load } = store;
+    let fails = true;
+    store.load = () => {
+      if (fails) throw new Error('locked');
+      return load();
+    };
+    const settings = createSettingsStore(dials, {});
+    const errors: unknown[] = [];
+    const p = persist(settings, store, { onError: (e) => errors.push(e) });
+    await p.ready;
+    settings.set('size', 1);
+    await settle({ p });
+    fails = false;
+    settings.set('size', 21);
+    await settle({ p });
+    expect([s.layer, errors.length]).toEqual([{ ...STORED, size: 21 }, 2]);
+  });
+
+  it('after `stop`, an edit loads nothing', async () => {
+    const s = server(STORED);
+    s.down = true;
+    const a = await tab(s);
+    a.p.stop();
+    a.settings.set('size', 21);
+    await settle(a);
+    expect([s.loads, s.writes]).toEqual([1, 0]);
+  });
+});
+
+for (const echoes of [true, false]) {
+  describe(`two tabs, ${echoes ? 'each told of its own writes too' : 'each told of the writes of the other only'}`, () => {
+    const two = async (initial: Layer = {}) => {
+      const s = server(initial);
+      s.echoes = echoes;
+      return { s, a: await tab(s), b: await tab(s) };
+    };
+
+    it('a reset in one is a reset in the other', async () => {
+      const { s, a, b } = await two();
+      a.settings.set('theme', 'dark');
+      a.settings.set('size', 20);
+      await settle(a, b);
+      b.settings.reset('theme');
+      await settle(b, a);
+      expect(a.layer()).toEqual({ size: 20 });
+      a.settings.set('lang', 'fr');
+      await settle(a, b);
+      expect(s.layer).toEqual({ size: 20, lang: 'fr' });
+    });
+
+    it('so is the reset of the last setting, and a record that is removed', async () => {
+      const { a, b, s } = await two();
+      a.settings.set('theme', 'dark');
+      await settle(a, b);
+      b.settings.reset('theme');
+      await settle(b, a);
+      expect(a.layer()).toEqual({});
+      a.settings.set('theme', 'dark');
+      await settle(a, b);
+      s.put({});
+      await settle(a, b);
+      expect(a.layer()).toEqual({});
+    });
+
+    it('a value that one puts back to an earlier one is taken by the other', async () => {
+      const { s, a, b } = await two();
+      a.settings.set('theme', 'dark');
+      await settle(a, b);
+      a.settings.set('theme', 'blue');
+      await settle(a, b);
+      b.settings.set('theme', 'dark');
+      await settle(b, a);
+      expect(a.layer()).toEqual({ theme: 'dark' });
+      a.settings.set('lang', 'fr');
+      await settle(a, b);
+      expect(s.layer).toEqual({ theme: 'dark', lang: 'fr' });
+    });
+
+    it('an edit whose save is under way when the other writes: both are kept, and shown in both', async () => {
+      const { s, a, b } = await two();
+      s.wait.write = 10;
+      a.settings.set('theme', 'dark');
+      s.wait.write = 0;
+      b.settings.set('size', 20);
+      await settle(a, b);
+      const both = { theme: 'dark', size: 20 };
+      expect([s.layer, a.layer(), b.layer(), a.dirty(), b.dirty()]).toEqual([both, both, both, [], []]);
+    });
+
+    it('an edit whose save failed stays, unsaved, under a push, and is stored with the next', async () => {
+      const { s, a, b } = await two();
+      s.down = true;
+      a.settings.set('theme', 'dark');
+      await settle(a);
+      s.down = false;
+      b.settings.set('size', 20);
+      await settle(b, a);
+      expect([a.layer(), a.dirty()]).toEqual([{ size: 20, theme: 'dark' }, ['theme']]);
+      a.settings.set('lang', 'fr');
+      await settle(a, b);
+      expect([s.layer, a.dirty()]).toEqual([{ size: 20, theme: 'dark', lang: 'fr' }, []]);
+    });
+
+    it('a reset whose save failed stays a reset', async () => {
+      const { s, a, b } = await two({ theme: 'dark', size: 1 });
+      s.down = true;
+      a.settings.reset('theme');
+      await settle(a);
+      s.down = false;
+      b.settings.set('size', 20);
+      await settle(b, a);
+      expect([a.layer(), a.dirty()]).toEqual([{ size: 20 }, ['theme']]);
+      a.settings.set('lang', 'fr');
+      await settle(a, b);
+      expect(s.layer).toEqual({ size: 20, lang: 'fr' });
+    });
+
+    it('the same setting saved in both at once: both end with what is stored, and stop', async () => {
+      const { s, a, b } = await two();
+      s.wait = { write: 2, answer: 6, push: 1 };
+      a.settings.set('theme', 'dark');
+      b.settings.set('theme', 'blue');
+      await settle(a, b);
+      await tick(40);
+      expect([a.layer(), b.layer()]).toEqual([s.layer, s.layer]);
+      expect(s.writes).toBeLessThan(5);
+    });
+
+    it('any edits, at any pace: the tabs and the store agree in the end', async () => {
+      const wrong: string[] = [];
+      const run = async (seed: number) => {
+        let x = seed;
+        const r = (n: number) => (x = (x * 1103515245 + 12345) & 0x7fffffff) % n;
+        const { s, a, b } = await two();
+        const log: string[] = [];
+        for (let i = 0; i < 6; i++) {
+          s.wait = { write: r(3), answer: r(3), push: r(3) };
+          const [name, t] = r(2) ? (['a', a] as const) : (['b', b] as const);
+          const key = ['theme', 'size', 'lang'][r(3)]!;
+          if (r(3)) {
+            const value = key === 'size' ? r(4) : ['x', 'y', 'z'][r(3)]!;
+            log.push(`${name} ${key}=${value}`);
+            t.settings.set(key, value);
+          } else {
+            log.push(`${name} reset ${key}`);
+            t.settings.reset(key);
+          }
+          if (r(2)) await tick(r(4));
+        }
+        for (let i = 0; i < 3; i++) await settle(a, b);
+        // One that several writes in a row undid may be left unsaved, and says so: the next edit saves it.
+        for (const t of [a, b]) {
+          if (t.dirty().length === 0) continue;
+          s.wait = { write: 0, answer: 0, push: 0 };
+          t.settings.set('size', 99);
+          await settle(a, b);
+        }
+        const [want, ...got] = [s.layer, a.layer(), b.layer()].map((l) => JSON.stringify(Object.entries(l).sort()));
+        if (got.some((g) => g !== want) || a.dirty().length || b.dirty().length || s.writes > 30) {
+          wrong.push(`seed ${seed}: stored ${want}, shown ${got.join(' and ')}, unsaved ${a.dirty()} / ${b.dirty()}, ${s.writes} writes: ${log.join('; ')}`);
+        }
+      };
+      await Promise.all(Array.from({ length: 300 }, (_, i) => run(i + 1)));
+      expect(wrong).toEqual([]);
+    });
+  });
+}
+
+describe('what a push does not say', () => {
+  it('a store that never keeps a setting is not written for ever', async () => {
+    const s = server();
+    s.keep = ({ size: _size, ...rest }) => rest;
+    s.wait.answer = 3; // told of its write before that ends
+    const a = await tab(s);
+    a.settings.set('size', 20);
+    await settle(a);
+    await tick(30);
+    expect(s.writes).toBeLessThan(5);
+  });
+
+  it('a store that changes a value it is given is not written for ever, and what it made of it is shown', async () => {
+    const s = server();
+    s.keep = (layer) => ('theme' in layer ? { ...layer, theme: String(layer.theme).trim() } : layer);
+    s.wait.answer = 3;
+    const a = await tab(s);
+    a.settings.set('theme', 'dark ');
+    await settle(a);
+    expect([a.layer(), a.dirty(), s.writes]).toEqual([{ theme: 'dark' }, [], 1]);
+  });
+
+  it('a secret that a store strips is not said to be gone by the echo', async () => {
+    const s = server();
+    s.keep = ({ apiKey: _key, ...rest }) => rest;
+    for (const answer of [0, 3]) {
+      s.wait.answer = answer;
+      const a = await tab(s);
+      a.settings.set('apiKey', 'invented');
+      a.settings.set('theme', 'dark');
+      await settle(a);
+      expect([a.layer(), a.dirty()]).toEqual([{ apiKey: 'invented', theme: 'dark' }, []]);
+      a.p.stop();
+    }
+  });
+
+  it('a late echo of an older save does not undo a newer one', async () => {
+    const s = server();
+    const a = await tab(s);
+    s.wait.push = 15;
+    a.settings.set('theme', 'dark');
+    await a.p.flush();
+    a.settings.set('theme', 'blue');
+    await a.p.flush();
+    a.settings.set('theme', 'green');
+    await a.p.flush();
+    for (let i = 0; i < 8; i++) {
+      await tick(4);
+      expect(a.layer()).toEqual({ theme: 'green' });
+    }
+    expect(s.writes).toBe(3);
+  });
+
+  it('an edit made while a failing save runs is tried', async () => {
+    const s = server();
+    const a = await tab(s);
+    s.wait.write = 5;
+    s.down = true;
+    a.settings.set('theme', 'dark');
+    await tick(1);
+    a.settings.set('size', 20);
+    await tick(6);
+    s.down = false;
+    await settle(a);
+    expect([s.layer, a.dirty()]).toEqual([{ theme: 'dark', size: 20 }, []]);
+  });
+});
+
+describe('undo and redo over a store that keeps what a layer lacks', () => {
+  /** As a file edited in place, or a store of secrets: only `UNSET` removes. */
+  const keeping = (initial: Layer = {}) => {
+    const data: Layer = { ...initial };
+    return {
+      data,
+      scope: 'user',
+      getCapabilities: () => ({ readable: true, writable: true, watchable: false }),
+      keepsMissing: () => true,
+      load: async (): Promise<Layer> => Object.fromEntries(Object.entries(data).map(([k, v]) => [k, k === 'apiKey' ? makeSecretRef(k, true) : v])),
+      save: async (layer: Layer) => {
+        for (const [key, value] of Object.entries(layer)) {
+          if (value === UNSET) delete data[key];
+          else if (!isSecretRef(value)) data[key] = value;
+        }
+      },
+    };
+  };
+  const start = async (initial: Layer) => {
+    const store = keeping(initial);
+    const settings = createSettingsStore(dials, {});
+    const p = persist(settings, store);
+    await p.ready;
+    /** Edit, and return how to undo and redo it. */
+    const edit = async (change: () => void) => {
+      const before = settings.getState().layer;
+      change();
+      const record = recordLayerChange(before, settings.getState().layer);
+      await p.flush();
+      const give = async (ops: typeof record.forward) => {
+        settings.setLayer(applyLayerPatch(settings.getState().layer, ops), { resetsMissing: true });
+        await p.flush();
+      };
+      return { undo: () => give(record.inverseStored), redo: () => give(record.forward) };
+    };
+    return { store, settings, edit };
+  };
+
+  for (const [key, value] of [['theme', 'dark'], ['apiKey', 'invented']] as const) {
+    it(`the undo of a first edit is stored (${key})`, async () => {
+      const { store, settings, edit } = await start({ size: 20 });
+      const { undo, redo } = await edit(() => settings.set(key, value));
+      expect(store.data).toEqual({ size: 20, [key]: value });
+      await undo();
+      expect([store.data, settings.getState().dirty, settings.getState().removed]).toEqual([{ size: 20 }, [], []]);
+      await redo();
+      expect(store.data).toEqual({ size: 20, [key]: value });
+    });
+  }
+
+  it('the redo of a reset is stored', async () => {
+    const { store, settings, edit } = await start({ size: 20, theme: 'dark' });
+    const { undo, redo } = await edit(() => settings.reset('theme'));
+    await undo();
+    expect(store.data).toEqual({ size: 20, theme: 'dark' });
+    await redo();
+    expect(store.data).toEqual({ size: 20 });
+  });
+
+  it('without `resetsMissing`, what a layer lacks stays stored', async () => {
+    const { store, settings } = await start({ size: 20, theme: 'dark' });
+    settings.setLayer({ size: 21 });
+    await tick();
+    expect(store.data).toEqual({ size: 21, theme: 'dark' });
+  });
+});

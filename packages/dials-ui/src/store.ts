@@ -67,9 +67,11 @@ export interface SettingsStore {
   reset(key: SettingKey): void;
   /**
    * Replace the whole editable layer. A key it lacks is not `removed`: it may come from an export, which leaves secrets
-   * out. A `SecretRef` in it brings no secret back: to undo the edit of a stored secret, see `ChangeRecord.inverseStored`.
+   * out. With `resetsMissing`, each key that it lacks and the layer before it had is `reset`: for an undo or a redo, whose
+   * layer is complete. A `SecretRef` in it brings no secret back: to undo the edit of a stored secret, see
+   * `ChangeRecord.inverseStored`.
    */
-  setLayer(layer: Layer): void;
+  setLayer(layer: Layer, options?: { resetsMissing?: boolean }): void;
   /** Replace the lower-scope stack. */
   setScopes(scopes: ScopedLayer[]): void;
   /** Mark the current editable layer as saved (clears the dirty set). */
@@ -148,7 +150,10 @@ export function createSettingsStore<T extends z.ZodObject<z.ZodRawShape>>(
       removed.add(key); // also when the layer lacks it: it may not be loaded yet, or have come from an export
       mutate(next);
     },
-    setLayer: (next) => mutate({ ...next }),
+    setLayer: (next, { resetsMissing = false } = {}) => {
+      if (resetsMissing) for (const key of Object.keys(layer)) if (!Object.hasOwn(next, key)) removed.add(key);
+      mutate({ ...next });
+    },
     setScopes: (next) => {
       scopes = [...next];
       recompute();
