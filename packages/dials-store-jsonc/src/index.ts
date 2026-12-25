@@ -19,7 +19,7 @@
  * `splitBySensitivity`) before calling `save`. See the README.
  */
 
-import { SyntaxKind, applyEdits, createScanner, modify, parse, parseTree, printParseErrorCode } from 'jsonc-parser';
+import { applyEdits, createScanner, modify, parse, parseTree, printParseErrorCode } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { isUnset } from '@zodal/dials-core';
 import type { Layer, LayerStore, LayerStoreCapabilities, Sensitivity } from '@zodal/dials-core';
@@ -53,8 +53,9 @@ function withoutLoneComma(text: string): string {
   if (members.length !== 1) return text;
   const scanner = createScanner(text, true);
   scanner.setPosition(members[0]!.offset + members[0]!.length);
-  if (scanner.scan() !== SyntaxKind.CommaToken) return text;
-  return text.slice(0, scanner.getTokenOffset()) + text.slice(scanner.getTokenOffset() + 1);
+  scanner.scan(); // past comments
+  const at = scanner.getTokenOffset();
+  return text[at] === ',' ? text.slice(0, at) + text.slice(at + 1) : text;
 }
 
 /** Set a key, or take it out. `modify` finds the first of several: the last counts, so that one is changed, and all are taken out. */
