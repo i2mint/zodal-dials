@@ -25,6 +25,22 @@ describe('resolvePlan (zodal-dials#44)', () => {
     expect(resolvePlan(plan, stack as any, { maskSecrets: true })).toEqual(dials.resolve(stack as any, { maskSecrets: true }));
     expect(resolvePlan(plan, stack as any, { includeDefaults: false })).toEqual(dials.resolve(stack as any, { includeDefaults: false }));
   });
+  it('gives the value of a setting that is declared public under a name that says otherwise', () => {
+    const named = defineDials(
+      z.object({
+        maxTokens: z.number().default(4096).meta({ sensitivity: 'public' }),
+        apiKey: z.string().default(''),
+        size: z.number().default(1),
+        note: z.string().default('').meta({ secret: true }),
+      }),
+    );
+    const plan = JSON.parse(JSON.stringify(toResolvePlan(named)));
+    expect(plan.sensitivities).toEqual({ maxTokens: 'public', note: 'secret' }); // the rest is what the names say
+    const layers = [{ scope: 'user', layer: { maxTokens: 512, apiKey: 'k', note: 'n' } }];
+    const result = resolvePlan(plan, layers, { maskSecrets: true });
+    expect(result.effective.maxTokens).toBe(512);
+    expect(result).toEqual(named.resolve(layers, { maskSecrets: true }));
+  });
   it('the cascade entry imports neither zod nor @zodal/core', () => {
     const seen = new Set<string>();
     const walk = (file: string) => {
