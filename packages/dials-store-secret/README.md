@@ -17,7 +17,7 @@ const provider = createSensitiveSettingsProvider({
   sensitivityFor: dials.sensitivityFor,
 });
 
-await provider.save(layer);   // non-secret -> config file; secret -> backend (JSON-encoded)
+await provider.save?.(layer); // non-secret -> config file; secret -> backend (JSON-encoded)
 await provider.load();        // config values + a masked SecretRef per secret (never plaintext)
 await revealSetting(secrets, 'network.apiKey'); // explicit, decoded reveal
 ```
