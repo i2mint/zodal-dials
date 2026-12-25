@@ -7,11 +7,14 @@ npm i @zodal/dials-store-jsonc @zodal/dials-core
 ```
 
 ```ts
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { createJsoncStore } from '@zodal/dials-store-jsonc';
 
-const store = createJsoncStore({ path: '~/.config/myapp/settings.jsonc' });
+// a whole path: `~` is not expanded
+const store = createJsoncStore({ path: join(homedir(), '.config', 'myapp', 'settings.jsonc') });
 await store.load();                              // { 'editor.fontSize': 14, ... }
-await store.save({ 'editor.fontSize': 16 });     // comments & key order preserved
+await store.save?.({ 'editor.fontSize': 16 });   // comments & key order preserved
 ```
 
 The file is a **flat** map of dotted keys → values (`{"editor.fontSize": 14}`), comments allowed. Writes apply targeted `jsonc-parser` edits (comments/order/whitespace preserved), `mkdir` the parent, and write atomically (temp + rename). Saves on one store are **serialized**. The `UNSET` sentinel deletes a key; a plain `undefined` is skipped.
