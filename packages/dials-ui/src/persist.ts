@@ -6,7 +6,8 @@
  *   the next edit (or push) loads again and is put on top of what that gives.
  * - Saves the editable layer when it becomes dirty. Saves are coalesced (one in flight; the next
  *   writes the latest layer), and the layer is marked saved only once a save of exactly that layer
- *   has succeeded, so a failed save leaves it dirty (shown as unsaved; the next change retries).
+ *   has succeeded, so a failed save leaves it dirty (shown as unsaved; the next change retries). A save that failed may
+ *   have been done: the next change is saved also when it puts back what was there before.
  * - A key taken out by `reset` is given as `UNSET` to a store that keeps what a layer lacks (`keepsMissing`: a
  *   secret, a file edited in place), which would bring it back at the next load. Only a reset made since `persist`
  *   was called: one before it was meant for what was shown then, maybe of another store.
@@ -15,9 +16,11 @@
  * - A `SecretRef` the settings store was made with (a layer shown before the load) is left out when the store has no
  *   such secret any more.
  * - With a watchable layer store (another tab, a server push), external changes are applied, under the edits that are
- *   not saved yet: these stay, and are saved on top. The echo of this store's own save is recognized and ignored. What a push
- *   alone does not tell (one that comes during or first after a save, or that is like an older layer) is read from the store. When two
- *   tabs save the same setting at the same time, both end with the one that the store kept.
+ *   not saved yet: these stay, and are saved on top (an edit whose save failed: with the next change). The echo of this
+ *   store's own save is recognized and ignored. What a push alone does not tell (one that comes during or after a save, before
+ *   its echo, or that is like an older layer) is read from the store. When two tabs save at the same time, both end with what the store kept:
+ *   a layer is written whole, so one that writes over a change it was told of only during its save puts that back; one
+ *   that it is never told of is lost.
  */
 
 import { UNSET, isSecretRef } from '@zodal/dials-core';
@@ -101,28 +104,25 @@ export function persist(
   const missingFrom = (layer: Layer): string[] => [...stored].filter((key) => !Object.hasOwn(layer, key) && !keeps(key));
 
   /**
-   * Take in what the store holds (`found`), under what is not stored yet. `sent` is the layer that was saved last, `before` what
+   * Take in what the store holds (`theirs`), under what is not stored yet. `sent` is the layer that was saved last, `before` what
    * the store held before that (the same, when nothing was saved since), `done` the resets that were saved with it, and `news` a
    * layer of another tab that was pushed during that save. Returns whether something of ours is missing there.
    */
-  const takeIn = (found: Layer, sent: Layer, before: Layer, { done = [], news }: { done?: string[]; news?: Layer } = {}): boolean => {
+  const takeIn = (theirs: Layer, sent: Layer, before: Layer, { done = [], news }: { done?: string[]; news?: Layer } = {}): boolean => {
     const { layer: shown, dirty, removed } = settings.getState();
     // The reset of a key that was not there is no edit, but for a store that keeps it unsaid.
     const resets = new Set(resetHere().filter((key) => !done.includes(key) && (keeps(key) || Object.hasOwn(sent, key))));
-    // A store that `UNSET` removes a key from says so by lacking it.
-    const unset = Object.keys(sent).filter((key) => sent[key] === UNSET && keeps(key) && !Object.hasOwn(found, key));
-    const theirs: Layer = { ...found, ...Object.fromEntries(unset.map((key) => [key, UNSET])) };
     // A key that only `UNSET` removes, and that a new layer lacks, is still stored: it was not reset.
     const ours = (key: string): Layer => (!Object.hasOwn(shown, key) && keeps(key) && !resetHere().includes(key) ? theirs : shown);
     const choose = (key: string): Layer => {
+      // Not edited here, changed by the other tab, and written over by our save, which had not seen it.
+      const isLost = news && sameAt(shown, sent, key) && sameAt(sent, before, key) && sameAt(theirs, sent, key) && !sameAt(news, before, key);
+      // That a store which needs `UNSET`, or a secret, is left out of a layer says nothing.
+      if (isLost && (Object.hasOwn(news, key) ? !isSecretRef(news[key]) : !keeps(key) && !isLeftOut(news, key))) return news;
       if (holds(shown, key) && sameAt(shown, theirs, key)) return shown;
       if (resets.has(key) || !sameAt(shown, sent, key)) return ours(key); // edited since
       if (isSecretRef(theirs[key])) return theirs; // kept apart from the rest
-      if (sameAt(sent, before, key)) {
-        // Not edited here. Changed by the other tab, and written over by our save, which had not seen it?
-        const isLost = news && !keeps(key) && !isLeftOut(news, key) && sameAt(theirs, sent, key) && !sameAt(news, before, key);
-        return isLost ? news : theirs;
-      }
+      if (sameAt(sent, before, key)) return theirs; // not edited here
       // Saved here, and the store has it, or has what it had before (it was written over by a tab that had not seen it), or has news.
       return sameAt(theirs, before, key) || isLeftOut(theirs, key) ? ours(key) : theirs;
     };
@@ -133,8 +133,9 @@ export function persist(
     const apart = Object.keys(merged).filter((key) => isLeftOut(theirs, key) && sameAt(merged, sent, key));
     base = { ...theirs, ...pick(apart, () => merged) };
     remember(base);
-    for (const key of Object.keys(found)) stored.add(key);
-    const pending = [...resets, ...done].filter((key) => !Object.hasOwn(merged, key) && (Object.hasOwn(theirs, key) || (resets.has(key) && keeps(key))));
+    for (const key of Object.keys(theirs)) stored.add(key);
+    /** To be told to a store that keeps them unsaid, also where it does not show them. */
+    const pending = [...resets].filter((key) => keeps(key) && !Object.hasOwn(merged, key));
     const isBehind = pending.length > 0 || !sameLayer(merged, base);
     if (!isBehind && sameLayer(merged, shown) && dirty.length === 0 && removed.length === 0) return false;
     applying = true;
@@ -146,11 +147,13 @@ export function persist(
         settings.setLayer(merged, { resetsMissing: true });
       } else {
         settings.setLayer(merged);
-        settings.markSaved();
+        if (sameLayer(settings.getState().layer, merged)) settings.markSaved();
+        else wantsSave = true; // edited by a listener, in answer
       }
     } finally {
       applying = false;
     }
+    if (wantsSave) start();
     return isBehind;
   };
 
@@ -160,10 +163,14 @@ export function persist(
   let wantsSave = false;
   /** Pushed, and to be compared with what the store holds. */
   let pushed: Layer | undefined;
-  /** Saved here, and no push since was like what the store holds: the next one may be of a write before that save. */
+  /** Saved here, and its echo has not come (some stores send none): a push may be of a write before that save. */
   let isAhead = false;
-  /** The save under way. */
-  let sending: Layer | undefined;
+  /** The save under way, and the resets it gives. */
+  let sending: { layer: Layer; done: string[] } | undefined;
+  /** The last save failed, and may have been done all the same. */
+  let isUnsure = false;
+  /** What the store holds is to be read before the next save: a push told something that only reading can settle. */
+  let mustRead = false;
 
   /** Save the latest layer. Returns what was sent, and nothing when that failed. */
   const saveLatest = async (): Promise<{ sent: Layer; done: string[] } | undefined> => {
@@ -175,20 +182,24 @@ export function persist(
     // Before the save, not after: what is pushed meanwhile may have such a key again.
     for (const key of [...removed, ...done]) stored.delete(key);
     for (const key of Object.keys(sent)) stored.add(key);
-    sending = sent;
+    sending = { layer: sent, done };
     try {
       await layers.save(given, { removed });
     } catch (err) {
       for (const key of [...removed, ...done]) stored.add(key);
+      isUnsure = true;
+      const wants = wantsSave;
       onError(err);
+      wantsSave = wants; // what `onError` itself changes in the settings is no reason to try at once
       return undefined; // left dirty; the next change tries again
     } finally {
       sending = undefined;
     }
+    isUnsure = false;
     base = sent;
     isAhead = true;
     // Only a save of exactly the current layer makes it "saved", with every key that was reset.
-    if (!stopped && !pushed && sameLayer(settings.getState().layer, sent) && removedHere().every((key) => done.includes(key))) {
+    if (!stopped && sameLayer(settings.getState().layer, sent) && removedHere().every((key) => done.includes(key))) {
       applying = true;
       try {
         settings.markSaved();
@@ -204,8 +215,8 @@ export function persist(
     try {
       while (!stopped && (wantsSave || pushed)) {
         const before = base ?? {};
-        const isSave = wantsSave;
-        wantsSave = false;
+        const isSave = wantsSave && !mustRead;
+        if (isSave) wantsSave = false;
         const saved = isSave ? await saveLatest() : undefined;
         if (!pushed) {
           repeats = 0;
@@ -220,14 +231,19 @@ export function persist(
         try {
           found = await read();
           isRead = true;
+          mustRead = false;
         } catch (err) {
           onError(err);
+          if (isOld) {
+            // A late echo, or an older value that another tab put back: the next change (or push) reads again.
+            pushed ??= told;
+            mustRead = true;
+            wantsSave = false;
+            return;
+          }
         }
         if (stopped) return;
-        const isBehind = takeIn(found, saved?.sent ?? before, before, { done: saved?.done, news: isRead && saved && !isOld ? told : undefined });
-        const last = known.at(-1)!;
-        if (isRead && [told, pushed].some((layer) => layer && isEchoOf(layer, last))) isAhead = false;
-        if (pushed && isRead && isEchoOf(pushed, last)) pushed = undefined; // it was read already
+        const isBehind = takeIn(found, saved?.sent ?? before, before, { done: saved?.done, news: saved && !isOld ? told : undefined });
         if (isBehind && isRead && saved && repeats++ < MAX_REPEATS) wantsSave = true;
       }
     } finally {
@@ -235,12 +251,14 @@ export function persist(
     }
   };
   const start = () => {
-    working ??= work();
+    if (!stopped) working ??= work();
   };
 
   // --- The first load, tried until one succeeds.
 
   let loading: Promise<void> | undefined;
+  /** Edited while a load is under way: if that fails, it is tried once more. */
+  let isEditedMeanwhile = false;
   /** Edited before a load has succeeded, and which keys. */
   let isEdited = false;
   const edited = new Set<string>();
@@ -256,17 +274,21 @@ export function persist(
       const seen: Layer = isEdited ? Object.fromEntries(Object.entries(shown).filter(([key]) => !isOurs(key))) : shown;
       if (isEdited) for (const key of resetHere()) seen[key] = UNSET; // seen as something else than what it is now: an edit
       if (takeIn(found, seen, seen)) wantsSave = true;
-      if (pushed && isEchoOf(pushed, known.at(-1)!)) pushed = undefined;
       if (wantsSave || pushed) start();
     } catch (err) {
       pushed = undefined;
+      const wants = isEditedMeanwhile;
       onError(err);
+      isEditedMeanwhile = wants;
     } finally {
       loading = undefined;
     }
+    if (isEditedMeanwhile && !base && !stopped) loadAgain();
   };
   const loadAgain = () => {
-    loading ??= load();
+    if (loading) return;
+    isEditedMeanwhile = false;
+    loading = load();
   };
 
   unsubs.push(
@@ -276,14 +298,16 @@ export function persist(
       if (applying || stopped) return;
       if (!base) {
         isEdited = true;
+        isEditedMeanwhile = true;
         for (const key of keysOf(layer, lastShown)) if (!sameAt(layer, lastShown, key)) edited.add(key);
         lastShown = layer;
         loadAgain();
         return;
       }
-      // Also when it is back to what was saved last: the save under way writes something else.
-      // And when a key is reset to what was saved last, which lacks it: a save that failed may have stored it.
-      if (working || dirty.length || removedHere().length || missingFrom(layer).length) {
+      const isNews = sending
+        ? !sameLayer(layer, sending.layer) || removedHere().some((key) => !sending!.done.includes(key))
+        : isUnsure || dirty.length > 0 || removedHere().length > 0 || missingFrom(layer).length > 0;
+      if (isNews) {
         wantsSave = true;
         start();
       }
@@ -297,21 +321,17 @@ export function persist(
       loadAgain(); // the store can be reached again
       return;
     }
-    const last = known.at(-1)!;
-    if (isEchoOf(layer, last)) {
-      isAhead &&= sending !== undefined;
+    if (isEchoOf(layer, known.at(-1)!)) {
+      isAhead = false;
       return; // our own save, echoed back, or what is known already
     }
-    stored = new Set([...Object.keys(layer), ...Object.keys(sending ?? {})]);
-    if (working || known.some((one) => isEchoOf(layer, one))) {
-      pushed = layer;
-      start();
-    } else {
-      takeIn(layer, base, base); // an edit whose save failed stays unsaved: the next change tries again, not each push
-      if (!isAhead) return;
-      pushed = layer;
-      start();
-    }
+    stored = new Set([...Object.keys(layer), ...Object.keys(sending?.layer ?? {})]);
+    const isOld = known.some((one) => isEchoOf(layer, one));
+    // Shown at once. An edit whose save failed stays unsaved: the next change tries again, not each push.
+    if (!working && !isOld) takeIn(layer, base, base);
+    if (!working && !mustRead && !isOld && !isAhead) return;
+    pushed = layer;
+    start();
   };
 
   const ready = (async () => {
