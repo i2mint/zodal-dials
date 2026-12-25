@@ -103,8 +103,8 @@ for (const keeps of [true, false]) {
 
 describe('a config store that leaves alone what is given as it was read last, as a JSONC file does', () => {
   /** What was read or written last is known: given again, it is no change. */
-  function fileStore(initial: Layer) {
-    const file = { data: { ...initial } };
+  function fileStore(initial: Layer, secrets = createMemorySecretBackend()) {
+    const file = { data: { ...initial }, isFailing: false };
     let known: Layer = {};
     const store: LayerStore = {
       ...configStore(true).store,
@@ -117,9 +117,10 @@ describe('a config store that leaves alone what is given as it was read last, as
           else file.data[key] = value;
           known[key] = value;
         }
+        if (file.isFailing) throw new Error('written, and then failed');
       },
     };
-    return { file, store: createSensitiveSettingsProvider({ config: store, secrets: createMemorySecretBackend(), sensitivityFor }) };
+    return { file, store: createSensitiveSettingsProvider({ config: store, secrets, sensitivityFor }) };
   }
 
   it('a value changed or taken out there by hand stays so when a secret is saved, alone or with the rest', async () => {
@@ -137,12 +138,72 @@ describe('a config store that leaves alone what is given as it was read last, as
     }
   });
 
+  it('also a value that was saved here, or read again, since', async () => {
+    const { file, store } = fileStore({ size: 20 });
+    await store.load();
+    await store.save!({ size: 21, apiKey: 'A' });
+    file.data = { size: 24 };
+    await store.save!({ size: 21, apiKey: 'B' });
+    expect(file.data).toEqual({ size: 24 });
+    file.data = { size: 25 };
+    await store.load();
+    await store.save!({ size: 25, apiKey: 'B' });
+    expect(file.data).toEqual({ size: 25 });
+  });
+
+  it('also when a load failed at the backend', async () => {
+    const secrets = createMemorySecretBackend();
+    const { file, store } = fileStore({ size: 20 }, secrets);
+    await store.load();
+    file.data = { size: 24 };
+    const { list } = secrets;
+    secrets.list = async () => { throw new Error('locked'); };
+    await expect(store.load()).rejects.toThrow('locked');
+    secrets.list = list;
+    await store.save!({ size: 20, theme: 'dark' });
+    expect(file.data).toEqual({ size: 24, theme: 'dark' });
+  });
+
+  it('a setting taken out there by hand stays out when the last other one is reset here', async () => {
+    const { file, store } = fileStore({ size: 20, theme: 'light' });
+    await store.load();
+    file.data = { theme: 'light' };
+    await store.save!({ size: 20, theme: UNSET, apiKey: 'A' });
+    await store.save!({ size: 20, theme: UNSET, apiKey: 'A' });
+    expect(file.data).toEqual({});
+  });
+
+  it('an edit is taken back after a save that was done and then failed', async () => {
+    const { file, store } = fileStore({ size: 20 });
+    await store.load();
+    file.isFailing = true;
+    await expect(store.save!({ size: 21, apiKey: 'A' })).rejects.toThrow('written');
+    file.isFailing = false;
+    await store.save!({ size: 20, apiKey: 'A' });
+    expect(file.data).toEqual({ size: 20 });
+  });
+
+  it('a setting that was never read is reset', async () => {
+    const { file, store } = fileStore({ size: 20, theme: 'light' });
+    await store.save!({ size: UNSET, apiKey: 'A' });
+    expect(file.data).toEqual({ theme: 'light' });
+  });
+
   it('one that was emptied gets everything', async () => {
     const { file, store } = fileStore({ size: 20 });
     const layer = await store.load();
     file.data = {};
     await store.save!({ ...layer, apiKey: 'NEW' });
     expect(file.data).toEqual({ size: 20 });
+  });
+});
+
+describe('a config store that holds values JSON has no form for', () => {
+  it('loads and saves them', async () => {
+    const config = configStore(false);
+    const store = createSensitiveSettingsProvider({ config: config.store, secrets: createMemorySecretBackend(), sensitivityFor });
+    await store.save!({ big: 1n as never, apiKey: 'A' });
+    expect((await store.load()).big).toBe(1n);
   });
 });
 

@@ -131,12 +131,15 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
     replaced.add(key); // only now: until then the config store may have the only value
   }
 
-  /** The settings that are not secret as the caller has them: as `load` gave them, or as they were saved since. */
+  /** The settings that the config store keeps unsaid, as the caller has them: as `load` gave them, or as they were saved since. */
   const given = new Map<SettingKey, string | undefined>();
   /** The config store as it was when this provider last looked for itself, with what it wrote since. */
   let looked: Layer | undefined;
+  /** Nothing was in it then, and nothing was written since. */
+  let isEmptied = false;
   async function look(): Promise<Layer> {
     looked = { ...(await config.load()) };
+    isEmptied = Object.keys(looked).length === 0;
     return looked;
   }
   /**
@@ -145,8 +148,8 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
    */
   function asFound(part: Layer): Layer {
     const found = looked;
-    if (!found || Object.keys(found).length === 0) return part; // an emptied store gets everything
-    const isNews = ([key, value]: [SettingKey, unknown]) => !config.keepsMissing?.(key) || !given.has(key) || given.get(key) !== JSON.stringify(value);
+    if (!found || isEmptied) return part; // an emptied store gets everything
+    const isNews = ([key, value]: [SettingKey, unknown]) => !given.has(key) || given.get(key) !== JSON.stringify(value);
     const entries = Object.entries(part).filter((entry) => isNews(entry) || Object.hasOwn(found, entry[0]));
     return Object.fromEntries(entries.map((entry) => (isNews(entry) ? entry : [entry[0], found[entry[0]]])));
   }
@@ -198,7 +201,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
 
     load: () => inTurn(async (): Promise<Layer> => {
       // Copy the config store's returned object — never mutate it (we overlay masked refs onto it).
-      const layer: Layer = { ...(await config.load()) };
+      const layer: Layer = { ...(await look()) };
       written.clear();
       // Overlay a MASKED SecretRef for every secret the backend holds (never plaintext).
       for (const key of await secrets.list()) {
@@ -211,7 +214,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       }
       looked = undefined; // the caller has what the config store has
       given.clear();
-      for (const [key, value] of Object.entries(layer)) given.set(key, JSON.stringify(value));
+      for (const [key, value] of Object.entries(layer)) if (config.keepsMissing?.(key)) given.set(key, JSON.stringify(value));
       return layer;
     }),
 
@@ -260,11 +263,14 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
     const kept = old.filter((key) => config.keepsMissing?.(key));
     // A store that is written whole gets the rest of what it holds, when the layer says nothing about that.
     const rest = hasConfigPart ? asFound(configPart) : Object.fromEntries(Object.entries(held).filter(([key]) => !old.includes(key) && !config.keepsMissing?.(key)));
+    const news = Object.entries(configPart).filter(([key, value]) => value !== undefined && config.keepsMissing?.(key) && !(given.has(key) && given.get(key) === JSON.stringify(value)));
+    for (const [key] of news) given.delete(key); // until it is written: a write that fails may have been done
     if (old.length > 0) {
       await config.save?.({ ...rest, ...Object.fromEntries(kept.map((key) => [key, UNSET])) }, { ...saveOptions, removed: [...(saveOptions?.removed ?? []), ...old] });
     } else if (hasConfigPart) await config.save?.(rest, saveOptions);
     replaced.clear();
-    for (const [key, value] of Object.entries(configPart)) if (value !== undefined) given.set(key, JSON.stringify(value));
+    for (const [key, value] of news) given.set(key, JSON.stringify(value));
+    if (hasConfigPart) isEmptied = false;
     if (looked) for (const [key, value] of Object.entries(rest)) if (value !== undefined) isUnset(value) ? delete looked[key] : (looked[key] = value);
     // A setting that is no longer secret: once the config store has its new value, the one in the backend goes.
     const moved = Object.keys(configPart).filter((key) => known.has(key) && configPart[key] !== undefined && !isUnset(configPart[key]));
