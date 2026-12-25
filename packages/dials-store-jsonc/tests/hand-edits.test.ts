@@ -1,0 +1,115 @@
+/** A settings file that a person edits too: what they wrote stays (#86). */
+import { describe, it, expect } from 'vitest';
+import { UNSET } from '@zodal/dials-core';
+import type { Layer } from '@zodal/dials-core';
+import { createJsoncStore } from '../src/index.js';
+
+function open(text?: string) {
+  const file = { text, writes: 0, fail: false };
+  const store = createJsoncStore({
+    path: 'settings.jsonc',
+    fs: {
+      read: async () => file.text,
+      write: async (_, next) => {
+        if (file.fail) throw new Error('disk full');
+        file.writes++;
+        file.text = next;
+      },
+    },
+  });
+  return { file, load: () => store.load(), save: (layer: Layer) => store.save!(layer) };
+}
+
+describe('a value changed in the file meanwhile', () => {
+  it('stays, when a layer is saved that has another edit', async () => {
+    const { file, load, save } = open('{\n  "size": 20, // mine\n  "theme": "light"\n}\n');
+    const layer = await load();
+    file.text = file.text!.replace('20', '24');
+    await save({ ...layer, theme: 'dark' });
+    expect(file.text).toBe('{\n  "size": 24, // mine\n  "theme": "dark"\n}\n');
+    file.text = file.text!.replace('dark', 'blue'); // also one that this store wrote
+    await save({ ...layer, theme: 'dark', lang: 'fr' });
+    expect(await load()).toEqual({ size: 24, theme: 'blue', lang: 'fr' });
+  });
+
+  it('so does its removal; a value that changes is written, also back to an older one', async () => {
+    const { file, load, save } = open('{ "a": 1, "b": 1 }');
+    await load();
+    file.text = '{ "b": 1 }';
+    await save({ a: 1, b: 2 });
+    expect(await load()).toEqual({ b: 2 });
+    await save({ b: 1 });
+    await save({ b: 2 });
+    await save({ b: UNSET });
+    await save({ b: 2 });
+    expect(await load()).toEqual({ b: 2 });
+  });
+
+  it('a file that is gone is written whole, and a save that failed is no save', async () => {
+    const { file, load, save } = open('{ "a": 1 }');
+    await load();
+    file.text = undefined;
+    await save({ a: 1 });
+    expect(await load()).toEqual({ a: 1 });
+    file.fail = true;
+    await expect(save({ a: 2 })).rejects.toThrow('disk full');
+    file.fail = false;
+    await save({ a: 2 });
+    expect(await load()).toEqual({ a: 2 });
+  });
+
+  it('without a load before, everything is written', async () => {
+    const { load, save } = open('{ "a": 1 }');
+    await save({ a: 2, b: 3 });
+    expect(await load()).toEqual({ a: 2, b: 3 });
+  });
+});
+
+describe('a file that is no object any more', () => {
+  it.each([
+    ['its first brace is lost', '// my settings\n  "size": 7,\n  "theme": "dark"\n}\n', 2],
+    ['only a word is left', 'size', 1],
+  ])('%s: neither read nor written, and the error says where', async (_, text, line) => {
+    const { file, load, save } = open(text);
+    const says = new RegExp(`settings\\.jsonc.*line ${line}\\b`);
+    await expect(load()).rejects.toThrow(says);
+    await expect(save({ lang: 'fr' })).rejects.toThrow(says);
+    expect([file.text, file.writes]).toEqual([text, 0]);
+  });
+
+  it.each(['{ "a": 1, "b": 2', '{ "a": 1 "b": 2 }', '{ "a": 1, "b": 2, }', '\uFEFF{ "a": 1, "b": 2 }'])('one that can still be read is: %j', async (text) => {
+    const { load, save } = open(text);
+    expect(await load()).toEqual({ a: 1, b: 2 });
+    await save({ a: 1, b: 2, c: 3 });
+    expect(await load()).toEqual({ a: 1, b: 2, c: 3 });
+  });
+
+  it('one of comments only keeps them', async () => {
+    const { file, load, save } = open('// my settings\n/* none yet */\n');
+    expect(await load()).toEqual({});
+    await save({ a: 1 });
+    expect(await load()).toEqual({ a: 1 });
+    expect(file.text).toContain('// my settings\n/* none yet */\n');
+  });
+});
+
+describe('a setting that is in the file more than once', () => {
+  const TEXT = '{\n  "size": 7,\n  "theme": "dark", // mine\n  "size": 8,\n  "size": 9\n}\n';
+
+  it('the last counts, and is the one that an edit changes', async () => {
+    const { file, load, save } = open(TEXT);
+    expect(await load()).toEqual({ size: 9, theme: 'dark' });
+    await save({ size: 10, theme: 'dark' });
+    expect(file.text).toBe(TEXT.replace('9', '10'));
+    expect(await load()).toEqual({ size: 10, theme: 'dark' });
+  });
+
+  it('a reset takes all of them out; an edit of another leaves them', async () => {
+    const { file, load, save } = open(TEXT);
+    await load();
+    await save({ size: 9, theme: 'blue' });
+    expect(file.text!.match(/"size"/g)).toHaveLength(3);
+    await save({ size: UNSET });
+    expect(await load()).toEqual({ theme: 'blue' });
+  });
+});
