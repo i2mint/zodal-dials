@@ -134,6 +134,29 @@ describe('renderConflictList', () => {
     expect(document.activeElement).toBe(own());
   });
 
+  it('the focus does not leave the list while it is drawn again', () => {
+    const s = two();
+    s.radios()[0]!.focus();
+    const heldBy: (Element | null)[] = [];
+    const wentTo: (EventTarget | null)[] = [];
+    // A browser tells of a control that is taken out with the focus on it; jsdom does not, so look when it goes.
+    const body = s.all<HTMLElement>('.zodal-dials-conflicts-body')[0]!;
+    const { replaceChildren } = body;
+    body.replaceChildren = (...nodes) => {
+      heldBy.push(document.activeElement);
+      replaceChildren.apply(body, nodes);
+    };
+    s.view.element.addEventListener('focusout', (e) => wentTo.push(e.relatedTarget));
+    s.radios()[0]!.click();
+    expect(heldBy).toEqual([s.view.element]);
+    expect(wentTo).toEqual([s.view.element, s.radios()[0]]);
+    expect(document.activeElement).toBe(s.radios()[0]);
+    expect(s.view.element.hasAttribute('tabindex')).toBe(false);
+    s.view.element.tabIndex = 0; // the app's own
+    s.radios()[1]!.click();
+    expect(s.view.element.getAttribute('tabindex')).toBe('0');
+  });
+
   it('keeps the focus inside a shadow root', () => {
     const result = combine({ theme: 'light' }, { theme: 'dark' });
     const view = renderConflictList(toConflictList(result, {}), { onTake: vi.fn() });

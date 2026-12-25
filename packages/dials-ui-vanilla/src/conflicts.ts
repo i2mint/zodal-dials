@@ -67,10 +67,12 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
   const given = Object.entries(options.messages ?? {}).filter(([, text]) => text !== undefined);
   const messages: ConflictMessages = { ...DEFAULT_CONFLICT_MESSAGES, ...Object.fromEntries(given) };
   // Radio groups are shared by name across a page, also between two copies of this package.
-  const view = Math.random().toString(36).slice(2, 8);
+  const view = String(Math.random()).slice(2, 10); // digits: letters may spell anything, also what looks like a key
   const body = el('div', { class: 'zodal-dials-conflicts-body' });
   const status = el('p', { class: 'zodal-dials-conflicts-status', role: 'status' });
   let current = list;
+  /** The list can have the focus because this made it so. */
+  let isHolding = false;
   const { onApply } = handlers;
   const apply = onApply
     ? el('button', {
@@ -143,6 +145,14 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     const active = (element.getRootNode() as Document | ShadowRoot).activeElement;
     const focused = active && element.contains(active) ? active.getAttribute('data-focus') : null;
     const near = focused === null ? [] : rowsNear(active!);
+    if (focused !== null) {
+      // The list itself holds the focus while the control goes, so that it does not leave the list: a popover may close on that.
+      if (!element.hasAttribute('tabindex')) {
+        element.tabIndex = -1;
+        isHolding = true;
+      }
+      element.focus({ preventScroll: true });
+    }
     let index = 0;
     body.replaceChildren(
       ...(next.rows.length > 1 ? [takeAll(next, ['all'], messages.everything)] : []),
@@ -174,7 +184,7 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     return group ? idsOfRows(group) : [];
   }
 
-  /** Put the focus back where it was, or as near as the new list allows: never drop it to the page. */
+  /** Put the focus back where it was, or as near as the new list allows: never drop it to the page. The list itself has it now. */
   function restoreFocus(focused: string, near: readonly string[]): void {
     const controls = (root: Element): HTMLElement[] =>
       Array.from(root.querySelectorAll<HTMLElement>('[data-focus]')).filter((node) => !(node as HTMLButtonElement).disabled);
@@ -184,9 +194,10 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     const row = [...near.map((id) => rows.get(id)), ...rows.values()].find((found) => found !== undefined && controls(found).length > 0);
     const next =
       controls(element).find((node) => node.getAttribute('data-focus') === focused) ?? (row && controls(row)[0]) ?? controls(body)[0];
-    if (next) return next.focus();
-    element.tabIndex = -1;
-    element.focus();
+    if (!next) return; // the list keeps it
+    next.focus();
+    if (isHolding) element.removeAttribute('tabindex'); // not one that the app has set
+    isHolding = false;
   }
 
   update(list);

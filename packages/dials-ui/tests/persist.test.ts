@@ -97,6 +97,76 @@ describe('persist (#35)', () => {
   });
 });
 
+describe('values that JSON has no form for', () => {
+  it('a bigint, and another Set, are saved', async () => {
+    const odd = defineDials(z.object({ big: z.bigint().default(0n), picked: z.set(z.string()).default(new Set()) }));
+    const settings = createSettingsStore(odd, { layer: {} });
+    const layers = memoryLayerStore({ big: 1n, picked: new Set(['a']) }, { echo: true });
+    const p = persist(settings, layers);
+    await p.ready;
+    settings.set('big', 2n);
+    await p.flush();
+    settings.set('picked', new Set(['a', 'b']));
+    await p.flush();
+    expect(layers.saves).toEqual([{ big: 2n, picked: new Set(['a']) }, { big: 2n, picked: new Set(['a', 'b']) }]);
+    expect(settings.getState().dirty).toEqual([]);
+  });
+
+  const odd = defineDials(z.object({ v: z.any(), other: z.number().default(0) }));
+  const cases: [string, unknown[]][] = [
+    ['sets', [new Set(['a']), new Set(['a', 'b']), new Set(['a', 'b', 'c'])]],
+    ['maps', [new Map([['a', 1]]), new Map([['a', 2]]), new Map([['a', 3]])]],
+    ['bigints', [1n, 2n, 3n]],
+  ];
+  it.each(cases)('%s: one that is edited while another is saved is saved too', async (_, [first, second, third]) => {
+    const settings = createSettingsStore(odd, { layer: {} });
+    const layers = memoryLayerStore({ v: first }, { delay: 5 });
+    const p = persist(settings, layers);
+    await p.ready;
+    settings.set('v', second);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    settings.set('v', third);
+    await p.flush();
+    expect(layers.saves).toEqual([{ v: second }, { v: third }]);
+  });
+
+  it.each(cases)('%s: one of another tab is taken in', async (_, [first, second]) => {
+    const settings = createSettingsStore(odd, { layer: {} });
+    const layers = memoryLayerStore({ v: first });
+    const p = persist(settings, layers);
+    await p.ready;
+    layers.push({ v: second });
+    await p.flush();
+    settings.set('other', 1);
+    await p.flush();
+    expect(layers.saves).toEqual([{ v: second, other: 1 }]);
+  });
+
+  it.each(cases)('%s: one that is edited during the first load stays', async (_, [first, second]) => {
+    const settings = createSettingsStore(odd, { layer: { v: first } });
+    const layers = memoryLayerStore({ v: first });
+    const p = persist(settings, layers);
+    settings.set('v', second);
+    await p.flush();
+    expect([settings.getState().layer, layers.saves]).toEqual([{ v: second }, [{ v: second }]]);
+  });
+
+  it('a store that writes JSON gives a set back as something else: it is not saved again and again', async () => {
+    const settings = createSettingsStore(odd, { layer: {} });
+    const layers = memoryLayerStore({}, { echo: false });
+    const { save } = layers;
+    layers.save = async (layer) => {
+      await save(layer);
+      layers.push(JSON.parse(JSON.stringify(layer)) as Layer);
+    };
+    const p = persist(settings, layers);
+    await p.ready;
+    settings.set('v', new Set(['a']));
+    await p.flush();
+    expect([layers.saves.length, settings.getState().dirty, settings.getState().layer]).toEqual([1, [], { v: new Set(['a']) }]);
+  });
+});
+
 describe('reset under a store that keeps what a layer lacks (#78)', () => {
   /** As a file edited in place, or a store of secrets: only `UNSET` removes. */
   function keepingStore(initial: Layer = {}) {

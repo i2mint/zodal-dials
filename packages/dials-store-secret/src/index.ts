@@ -9,7 +9,8 @@
  *   (never to the config store). The provider stores each secret value JSON-ENCODED (so an object/
  *   array-valued secret — which the container fail-safe classification produces — survives losslessly);
  *   use `revealSetting` to decode it back. On `load`, config values come back plus a MASKED
- *   `SecretRef` for every secret the backend holds — never plaintext. On `save`, a `SecretRef` means
+ *   `SecretRef` for every secret the backend holds. A value that is in the config store and not in the backend is given
+ *   as the config store gives it, also for a secret setting. On `save`, a `SecretRef` means
  *   "as it is": what was loaded can be saved back without the placeholder taking the secret's place. Any other `SecretRef` in a layer
  *   given to `save` is an error.
  *
@@ -210,7 +211,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       // Copy the config store's returned object — never mutate it (we overlay masked refs onto it).
       const layer: Layer = { ...(await look()) };
       written.clear();
-      // Overlay a MASKED SecretRef for every secret the backend holds (never plaintext).
+      // Overlay a MASKED SecretRef for every secret the backend holds.
       for (const key of await secrets.list()) {
         // Not over a value the config store holds for a key that is no longer secret: saving back would lose it.
         known.add(key);
