@@ -1,0 +1,90 @@
+/** The JSON schema describes a secret setting by its structure only, at every depth (all values here are invented). */
+import { describe, it, expect } from 'vitest';
+import { z } from 'zod';
+import { defineDials } from '@zodal/dials-core';
+import { toJsonSchema } from '../src/index.js';
+
+const VALUE = 'INVENTED-VALUE';
+const secret = () => z.string().meta({ secret: true });
+
+type Tree = { v: string; kids?: Tree[] };
+const tree = (): z.ZodType<Tree> => {
+  const node: z.ZodType<Tree> = z.lazy(() => z.object({ v: secret().default(VALUE), kids: z.array(node).optional() })) as never;
+  return node;
+};
+const shared = (id: string) => z.object({ api: z.object({ key: z.string().default(VALUE) }) }).meta({ id });
+
+const shapes: Record<string, () => z.ZodType> = {
+  'a text': () => secret().default(VALUE),
+  'a wrapped text': () => secret().default(VALUE).readonly().describe('x'),
+  'a preprocessed text': () => z.preprocess((x) => x, secret().default(VALUE)),
+  'a codec': () => z.codec(z.string(), secret(), { decode: (x) => x, encode: (x) => x }).default(VALUE),
+  'a list in an object': () => z.object({ a: z.array(secret()).default([VALUE]) }).default({ a: [VALUE] }),
+  'a name split over two levels': () => z.object({ api: z.object({ key: z.string().default(VALUE) }) }).prefault({ api: {} }),
+  'a schema that refers to itself': tree,
+  'one that refers to itself, with a default': () => tree().default({ v: VALUE }),
+  'a schema with an id': () => shared('One'),
+  'a list of one with an id': () => z.array(shared('Two')).default([{ api: { key: VALUE } }]),
+  'a literal in an object': () => z.object({ token: z.literal(VALUE) }),
+  'a literal or nothing': () => z.object({ token: z.union([z.literal(VALUE), z.null()]).default(null) }),
+  'choices in a record': () => z.record(z.string(), z.object({ password: z.enum([VALUE, 'other']) })),
+  'a record with fixed keys': () => z.record(z.enum([VALUE, 'other']), z.string()).meta({ secret: true }),
+  'a tuple': () => z.tuple([z.object({ token: z.literal(VALUE) }), z.number()]),
+  'either of two objects': () =>
+    z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('a'), token: z.literal(VALUE) }),
+      z.object({ kind: z.literal('b'), password: z.string().default(VALUE) }),
+    ]),
+  'both of two objects': () => z.intersection(z.object({ token: z.literal(VALUE) }), z.object({ a: z.number() })),
+  'a pattern': () => secret().regex(new RegExp(`^${VALUE}$`)),
+  'a start': () => secret().startsWith(VALUE),
+  'examples and other notes': () => z.string().meta({ secret: true, examples: [VALUE], example: VALUE, placeholder: VALUE }),
+  'a field named as a keyword': () => z.object({ default: secret().default(VALUE), enum: secret().default(VALUE) }),
+  'one that JSON schema cannot tell': () => z.object({ token: z.literal(VALUE), when: z.date() }).default({ token: VALUE, when: new Date(0) }),
+};
+
+describe('a secret setting in the JSON schema', () => {
+  for (const [name, make] of Object.entries(shapes)) {
+    it(`carries no value of it: ${name}`, () => {
+      const dials = defineDials(z.object({ box: make(), size: z.number().default(3) }));
+      expect(dials.sensitivityFor('box')).toBe('secret');
+      const schema = toJsonSchema(dials);
+      expect(JSON.stringify(schema)).not.toContain(VALUE);
+      expect((schema.properties as Record<string, unknown>).size).toMatchObject({ type: 'number', default: 3 });
+    });
+  }
+
+  it('nor does what is said of the settings as a whole', () => {
+    const dials = defineDials(z.object({ apiKey: z.string().optional() }).meta({ examples: [{ apiKey: VALUE }], default: { apiKey: VALUE } }));
+    expect(JSON.stringify(toJsonSchema(dials))).not.toContain(VALUE);
+  });
+
+  it('keeps its structure: types, field names, descriptions, what is required', () => {
+    const dials = defineDials(
+      z.object({
+        llm: z
+          .object({ model: z.string().describe('Which one').default('small'), apiKey: z.string(), tags: z.array(z.string()).optional() })
+          .describe('The model to ask'),
+      }),
+    );
+    expect((toJsonSchema(dials).properties as Record<string, unknown>).llm).toEqual({
+      type: 'object',
+      description: 'The model to ask',
+      properties: {
+        model: { type: 'string', description: 'Which one' },
+        apiKey: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['model', 'apiKey'],
+      additionalProperties: false,
+    });
+  });
+
+  it('leaves the shared definitions of the other settings', () => {
+    const point = z.object({ x: z.number().default(1), get next() { return point.optional(); } }).meta({ id: 'Point' });
+    const dials = defineDials(z.object({ from: point, to: point, login: shared('Login') }));
+    const schema = toJsonSchema(dials) as { $defs: object; properties: Record<string, unknown> };
+    expect(Object.keys(schema.$defs)).toEqual(['Point']);
+    expect(schema.properties.from).toEqual({ $ref: '#/$defs/Point' });
+  });
+});

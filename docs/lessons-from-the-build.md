@@ -15,7 +15,7 @@ The secret-never-leaks benchmark (#5) is easy to pass on the happy path and easy
 - **The UI must not re-expose what the core masked.** `describeSettings` omits a secret's plaintext `defaultValue`; `toFieldStates` masks the value even from an UNMASKED resolution (defense in depth). *(dials-ui)*
 - **Renderers: the rawJson fallback must refuse to serialize a secret;** secret masking must not depend on `widget`↔`sensitivity` lockstep (register the secret control by widget kind too). *(dials-ui-vanilla, dials-ui-shadcn)*
 - **Stores: never write a secret to disk.** The jsonc store redacts `secret` keys on save via `sensitivityFor` (fail-closed); callers must otherwise `splitBySensitivity` first. *(dials-store-jsonc)*
-- **Codegen: strip ALL value-bearing keywords for secrets** (`default`/`const`/`enum`/`examples`) from the emitted JSON Schema; the CLI `set` must mask the echoed confirmation (never print the typed secret to stdout/history); `toPrompt` omits secret defaults. *(dials-codegen)*
+- **Codegen: name what a secret's JSON Schema may carry, not what it may not.** Structure only (types, field names, descriptions), at every depth, and no `$defs` that only a secret refers to; the CLI `set` must mask the echoed confirmation (never print the typed secret to stdout/history); `toPrompt` omits secret defaults. *(dials-codegen)*
 
 ## Patches & merge (dials-core)
 

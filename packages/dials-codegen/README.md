@@ -23,7 +23,7 @@ runCli(['list', '--show-origin'], { dials, stack, layer });
 runCli(['set', 'editor.fontSize', '18'], ctx); // validates against the field; returns a new layer
 ```
 
-- **`toJsonSchema`** — secret defaults/enums/consts redacted; `required` dropped (overrides are optional); a `$schema` property added so the file's own pointer validates.
+- **`toJsonSchema`** — a secret setting is described by its structure only (types, field names, descriptions), at every depth; `required` dropped (overrides are optional); a `$schema` property added so the file's own pointer validates.
 - **`toPrompt`** — secrets marked `[secret]`, never carrying their value.
 - **CLI** (`runCli`/`formatList`/`formatGet`/`coerceByType`) — pure & IO-free; `list --show-origin` surfaces cascade provenance (à la `git config --show-origin`); `set` validates and never echoes a secret; secrets always masked.
 
