@@ -48,6 +48,12 @@ describe('resolvePlan (zodal-dials#44)', () => {
     expect(result.effective.toString).toBe('x');
     expect(result).toEqual(dials.resolve(layers, { maskSecrets: true }));
   });
+  it('masks a secret setting whatever its name is', () => {
+    const odd = defineDials(z.object({ ['__proto__']: z.string().optional().meta({ secret: true }) }));
+    const plan = JSON.parse(JSON.stringify(toResolvePlan(odd)));
+    const layers = ['invented 1', 'invented 2'].map((value, i) => ({ scope: `s${i}`, layer: JSON.parse(`{ "__proto__": "${value}" }`) }));
+    expect(JSON.stringify(resolvePlan(plan, layers, { maskSecrets: true }))).not.toContain('invented');
+  });
   it('the cascade entry imports neither zod nor @zodal/core', () => {
     const seen = new Set<string>();
     const walk = (file: string) => {

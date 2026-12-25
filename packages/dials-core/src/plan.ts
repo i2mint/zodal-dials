@@ -53,8 +53,9 @@ export function toResolvePlan(dials: {
   mergeStrategyFor(key: SettingKey): MergeStrategy;
   sensitivityFor(key: SettingKey): Sensitivity;
 }): ResolvePlan {
-  const mergeStrategies: Record<SettingKey, MergeStrategy> = {};
-  const sensitivities: Record<SettingKey, Sensitivity> = {};
+  // No prototype: a setting may be named `__proto__`.
+  const mergeStrategies: Record<SettingKey, MergeStrategy> = Object.create(null);
+  const sensitivities: Record<SettingKey, Sensitivity> = Object.create(null);
   for (const key of dials.keys) {
     const m = dials.mergeStrategyFor(key);
     if (m !== 'replace') mergeStrategies[key] = m;
