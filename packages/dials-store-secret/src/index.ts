@@ -104,7 +104,10 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
   const replaced = new Set<SettingKey>();
 
   let queue: Promise<unknown> = Promise.resolve();
-  /** One load or save after the other: each reads and writes two stores, and what is known of them. */
+  /**
+   * One load or save after the other: each reads and writes two stores, and what is known of them. (So neither of these
+   * stores may wait for this provider: it would wait for them.)
+   */
   function inTurn<T>(run: () => Promise<T>): Promise<T> {
     const result = queue.then(run, run);
     queue = result.catch(() => {});
@@ -114,7 +117,9 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
   /** Store a secret, or take it out. */
   async function saveSecret(key: SettingKey, value: unknown): Promise<void> {
     if (value === undefined) return; // no value, and no removal
-    const text = isUnset(value) || value === null || value === '' ? undefined : JSON.stringify(value);
+    const isRemoval = isUnset(value) || value === null || value === '';
+    const text = isRemoval ? undefined : JSON.stringify(value);
+    if (text === undefined && !isRemoval) throw new Error(`@zodal/dials-store-secret: '${key}' has a value that JSON cannot hold (${typeof value})`);
     if (text !== undefined && written.get(key) === text) return;
     written.delete(key); // a write that fails may have been done
     if (text === undefined) await secrets.delete(key);
@@ -126,12 +131,34 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
     replaced.add(key); // only now: until then the config store may have the only value
   }
 
+  /** The settings that are not secret as the caller has them: as `load` gave them, or as they were saved since. */
+  const given = new Map<SettingKey, string | undefined>();
+  /** The config store as it was when this provider last looked for itself, with what it wrote since. */
+  let looked: Layer | undefined;
+  async function look(): Promise<Layer> {
+    looked = { ...(await config.load()) };
+    return looked;
+  }
+  /**
+   * What to give a config store that is edited in place. It takes what our look found for known to the caller, who has not
+   * seen it: a setting that the caller did not change is given as it was found, not as the caller has it.
+   */
+  function asFound(part: Layer): Layer {
+    const found = looked;
+    if (!found || Object.keys(found).length === 0) return part; // an emptied store gets everything
+    const isNews = ([key, value]: [SettingKey, unknown]) => !config.keepsMissing?.(key) || !given.has(key) || given.get(key) !== JSON.stringify(value);
+    const entries = Object.entries(part).filter((entry) => isNews(entry) || Object.hasOwn(found, entry[0]));
+    return Object.fromEntries(entries.map((entry) => (isNews(entry) ? entry : [entry[0], found[entry[0]]])));
+  }
+
   /** The config store as it is, and the replaced secrets whose old value is in it. */
   async function findReplaced(now: Layer): Promise<{ held: Layer; old: SettingKey[] }> {
     if (replaced.size === 0 || !config.save || !config.getCapabilities().readable) return { held: {}, old: [] };
-    const held = await config.load();
-    // One that is there as it was just saved was not replaced: it is left where it was found.
-    return { held, old: [...replaced].filter((key) => sensitivityFor(key) === 'secret' && Object.hasOwn(held, key) && JSON.stringify(held[key]) !== JSON.stringify(now[key])) };
+    const held = await look();
+    // One that is there as it was just saved was not replaced: it is left where it was found. And what a config store that
+    // hides its secrets shows of the new one is no old value.
+    const isOld = (key: SettingKey) => JSON.stringify(held[key]) !== JSON.stringify(now[key]) && !(isSecretRef(held[key]) && written.has(key));
+    return { held, old: [...replaced].filter((key) => sensitivityFor(key) === 'secret' && Object.hasOwn(held, key) && isOld(key)) };
   }
 
   function shapeOf(key: SettingKey, ref?: SecretRef): RefShape {
@@ -182,61 +209,71 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
         shapeOf(key, ref);
         layer[key] = ref;
       }
+      looked = undefined; // the caller has what the config store has
+      given.clear();
+      for (const [key, value] of Object.entries(layer)) given.set(key, JSON.stringify(value));
       return layer;
     }),
 
-    save: (layer: Layer, saveOptions?: LayerSaveOptions) => inTurn(async (): Promise<void> => {
-      // A SecretRef is what `load` put there for a stored secret: it holds no value to store. Any other
-      // one (moved, nested, or with a new value merged into it) would lose a secret: refuse the whole
-      // save before anything is written.
-      const given: Layer = {};
-      for (const [key, value] of Object.entries(layer)) {
-        if (!holdsRef(value)) given[key] = value;
-        else if (!(await isAsLoaded(key, value))) {
-          throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef that is not the one load() gave for it: give the setting a new value, or leave the ref as loaded`);
-        } else if ((value as SecretRef).isSet && !known.has(key) && !(await secrets.has(key))) {
-          throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef of another store, or of a secret that is gone: there is no such secret here. Give its value (revealSetting, where it is stored), or reset the setting`);
-        }
-      }
-      const { config: configPart, secrets: secretPart } = splitBySensitivity(given, sensitivityFor);
-      // Without a key of its own, the config store is written only when one that it holds is said to be gone.
-      const gone = (saveOptions?.removed ?? []).filter((key) => sensitivityFor(key) !== 'secret' && !config.keepsMissing?.(key));
-      const holds = async (keys: string[]) => {
-        if (keys.length === 0) return false;
-        if (!config.getCapabilities().readable) return config.save !== undefined; // it cannot say: taken at the caller's word
-        const held = await config.load();
-        return keys.some((key) => Object.hasOwn(held, key));
-      };
-      const hasConfigPart = Object.keys(configPart).length > 0 || (await holds(gone));
-      if (hasConfigPart && !config.save) {
-        throw new Error('@zodal/dials-store-secret: the config store is read-only; cannot persist non-secret settings');
-      }
-      // Secrets first: a secret-write failure aborts before the visible config part is committed.
-      // Values are JSON-encoded so object/array-valued secrets survive losslessly (see revealSetting).
-      for (const [key, value] of Object.entries(secretPart)) await saveSecret(key, value);
-      // A secret stored before its setting was classed otherwise.
-      for (const [key, value] of Object.entries(configPart)) {
-        if (!isUnset(value) || !known.has(key)) continue;
-        written.delete(key);
-        await secrets.delete(key);
-      }
-      const { held, old } = await findReplaced(secretPart);
-      const kept = old.filter((key) => config.keepsMissing?.(key));
-      // A store that is written whole gets the rest of what it holds, when the layer says nothing about that.
-      const rest = hasConfigPart ? configPart : Object.fromEntries(Object.entries(held).filter(([key]) => !old.includes(key) && !config.keepsMissing?.(key)));
-      if (old.length > 0) {
-        await config.save?.({ ...rest, ...Object.fromEntries(kept.map((key) => [key, UNSET])) }, { ...saveOptions, removed: [...(saveOptions?.removed ?? []), ...old] });
-      } else if (hasConfigPart) await config.save?.(configPart, saveOptions);
-      replaced.clear();
-      // A setting that is no longer secret: once the config store has its new value, the one in the backend goes.
-      const moved = Object.keys(configPart).filter((key) => known.has(key) && configPart[key] !== undefined && !isUnset(configPart[key]));
-      const now = moved.length > 0 && config.getCapabilities().readable ? await config.load() : {};
-      for (const key of moved) {
-        if (!Object.hasOwn(now, key)) continue; // it did not take it
-        written.delete(key);
-        await secrets.delete(key);
-        known.delete(key);
-      }
-    }),
+    save(asGiven: Layer, saveOptions?: LayerSaveOptions): Promise<void> {
+      const layer = { ...asGiven }; // as it is now, not when its turn comes
+      return inTurn(() => saveLayer(layer, saveOptions));
+    },
   };
+
+  async function saveLayer(layer: Layer, saveOptions?: LayerSaveOptions): Promise<void> {
+    // A SecretRef is what `load` put there for a stored secret: it holds no value to store. Any other
+    // one (moved, nested, or with a new value merged into it) would lose a secret: refuse the whole
+    // save before anything is written.
+    const values: Layer = {};
+    for (const [key, value] of Object.entries(layer)) {
+      if (!holdsRef(value)) values[key] = value;
+      else if (!(await isAsLoaded(key, value))) {
+        throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef that is not the one load() gave for it: give the setting a new value, or leave the ref as loaded`);
+      } else if ((value as SecretRef).isSet && !known.has(key) && !(await secrets.has(key))) {
+        throw new Error(`@zodal/dials-store-secret: '${key}' holds a SecretRef of another store, or of a secret that is gone: there is no such secret here. Give its value (revealSetting, where it is stored), or reset the setting`);
+      }
+    }
+    const { config: configPart, secrets: secretPart } = splitBySensitivity(values, sensitivityFor);
+    // Without a key of its own, the config store is written only when one that it holds is said to be gone.
+    const gone = (saveOptions?.removed ?? []).filter((key) => sensitivityFor(key) !== 'secret' && !config.keepsMissing?.(key));
+    const holds = async (keys: string[]) => {
+      if (keys.length === 0) return false;
+      if (!config.getCapabilities().readable) return config.save !== undefined; // it cannot say: taken at the caller's word
+      const held = await look();
+      return keys.some((key) => Object.hasOwn(held, key));
+    };
+    const hasConfigPart = Object.keys(configPart).length > 0 || (await holds(gone));
+    if (hasConfigPart && !config.save) {
+      throw new Error('@zodal/dials-store-secret: the config store is read-only; cannot persist non-secret settings');
+    }
+    // Secrets first: a secret-write failure aborts before the visible config part is committed.
+    // Values are JSON-encoded so object/array-valued secrets survive losslessly (see revealSetting).
+    for (const [key, value] of Object.entries(secretPart)) await saveSecret(key, value);
+    // A secret stored before its setting was classed otherwise.
+    for (const [key, value] of Object.entries(configPart)) {
+      if (!isUnset(value) || !known.has(key)) continue;
+      written.delete(key);
+      await secrets.delete(key);
+    }
+    const { held, old } = await findReplaced(secretPart);
+    const kept = old.filter((key) => config.keepsMissing?.(key));
+    // A store that is written whole gets the rest of what it holds, when the layer says nothing about that.
+    const rest = hasConfigPart ? asFound(configPart) : Object.fromEntries(Object.entries(held).filter(([key]) => !old.includes(key) && !config.keepsMissing?.(key)));
+    if (old.length > 0) {
+      await config.save?.({ ...rest, ...Object.fromEntries(kept.map((key) => [key, UNSET])) }, { ...saveOptions, removed: [...(saveOptions?.removed ?? []), ...old] });
+    } else if (hasConfigPart) await config.save?.(rest, saveOptions);
+    replaced.clear();
+    for (const [key, value] of Object.entries(configPart)) if (value !== undefined) given.set(key, JSON.stringify(value));
+    if (looked) for (const [key, value] of Object.entries(rest)) if (value !== undefined) isUnset(value) ? delete looked[key] : (looked[key] = value);
+    // A setting that is no longer secret: once the config store has its new value, the one in the backend goes.
+    const moved = Object.keys(configPart).filter((key) => known.has(key) && configPart[key] !== undefined && !isUnset(configPart[key]));
+    const now = moved.length > 0 && config.getCapabilities().readable ? await look() : {};
+    for (const key of moved) {
+      if (!Object.hasOwn(now, key)) continue; // it did not take it
+      written.delete(key);
+      await secrets.delete(key);
+      known.delete(key);
+    }
+  }
 }

@@ -101,6 +101,63 @@ for (const keeps of [true, false]) {
   });
 }
 
+describe('a config store that leaves alone what is given as it was read last, as a JSONC file does', () => {
+  /** What was read or written last is known: given again, it is no change. */
+  function fileStore(initial: Layer) {
+    const file = { data: { ...initial } };
+    let known: Layer = {};
+    const store: LayerStore = {
+      ...configStore(true).store,
+      load: async () => ({ ...(known = { ...file.data }) }),
+      save: async (layer) => {
+        if (Object.keys(file.data).length === 0) known = {};
+        for (const [key, value] of Object.entries(layer)) {
+          if (Object.hasOwn(known, key) && known[key] === value) continue;
+          if (value === UNSET) delete file.data[key];
+          else file.data[key] = value;
+          known[key] = value;
+        }
+      },
+    };
+    return { file, store: createSensitiveSettingsProvider({ config: store, secrets: createMemorySecretBackend(), sensitivityFor }) };
+  }
+
+  it('a value changed or taken out there by hand stays so when a secret is saved, alone or with the rest', async () => {
+    for (const isAlone of [true, false]) {
+      const { file, store } = fileStore({ size: 20, theme: 'light', lang: 'en' });
+      const layer = await store.load();
+      file.data = { size: 24, lang: 'en' };
+      if (isAlone) await store.save!({ apiKey: 'NEW' });
+      await store.save!({ ...layer, apiKey: 'NEW' });
+      expect(file.data).toEqual({ size: 24, lang: 'en' });
+      await store.save!({ ...layer, apiKey: 'NEW', lang: 'fr' });
+      expect(file.data).toEqual({ size: 24, lang: 'fr' });
+      await store.save!({ ...layer, apiKey: 'NEW', lang: 'fr', size: 21 });
+      expect(file.data).toEqual({ size: 21, lang: 'fr' });
+    }
+  });
+
+  it('one that was emptied gets everything', async () => {
+    const { file, store } = fileStore({ size: 20 });
+    const layer = await store.load();
+    file.data = {};
+    await store.save!({ ...layer, apiKey: 'NEW' });
+    expect(file.data).toEqual({ size: 20 });
+  });
+});
+
+describe('a config store that hides the secrets of the same backend', () => {
+  it('what it shows of the new secret is not taken for an old one', async () => {
+    const secrets = createMemorySecretBackend();
+    const inner = createSensitiveSettingsProvider({ config: configStore(true).store, secrets, sensitivityFor });
+    const store = createSensitiveSettingsProvider({ config: inner, secrets, sensitivityFor });
+    await store.save!({ apiKey: 'NEW' });
+    expect(await revealSetting(secrets, 'apiKey')).toBe('NEW');
+    await store.save!({ apiKey: UNSET });
+    expect(await secrets.has('apiKey')).toBe(false);
+  });
+});
+
 describe('a config store that keeps some keys in place, and writes the others whole', () => {
   it('loses nothing but the old value', async () => {
     let data: Layer = { apiKey: 'OLD', theme: 'dark', size: 20 };
@@ -180,6 +237,33 @@ describe('a layer that is saved again and again', () => {
     expect(await revealSetting(secrets, 'apiKey')).toBe('A');
   });
 
+  it('a layer is saved as it was when it was given', async () => {
+    const { secrets, here } = two();
+    const layer: Layer = { apiKey: 'A' };
+    const saving = here.save!(layer);
+    layer.apiKey = '';
+    await saving;
+    expect(await revealSetting(secrets, 'apiKey')).toBe('A');
+  });
+
+  it('a value that JSON cannot hold is refused, and removes nothing', async () => {
+    const { secrets, here } = two();
+    await here.save!({ apiKey: 'A' });
+    await expect(here.save!({ apiKey: (() => 1) as never })).rejects.toThrow("'apiKey' has a value that JSON cannot hold (function)");
+    expect(await revealSetting(secrets, 'apiKey')).toBe('A');
+  });
+
+  it('a load and a save at the same time do not mix up what was saved', async () => {
+    const { config, here, secrets } = two();
+    const { load } = config.store;
+    config.store.load = async () => (await new Promise((resolve) => setTimeout(resolve, 5)), load());
+    await here.save!({ apiKey: 'A' });
+    await Promise.all([here.load(), here.save!({ apiKey: 'B' })]);
+    await secrets.delete('apiKey'); // elsewhere
+    await here.save!({ apiKey: 'B' });
+    expect(await secrets.has('apiKey')).toBe(false);
+  });
+
   it('an undefined value is no removal', async () => {
     const { secrets, here } = two();
     await here.save!({ apiKey: 'A' });
@@ -230,7 +314,11 @@ describe('a setting that is no longer secret', () => {
     isPublic = true;
     await store.save!({ apiKey: 'PUB' });
     expect(config.data).toEqual({ apiKey: 'PUB' });
+    isPublic = false;
+    await store.save!({ apiKey: 'A' });
+    isPublic = true;
     await store.save!({ apiKey: UNSET });
+    expect(await secrets.has('apiKey')).toBe(false);
     isPublic = false;
     await store.save!({ apiKey: 'A' });
     expect(await revealSetting(secrets, 'apiKey')).toBe('A');
