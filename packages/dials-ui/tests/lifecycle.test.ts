@@ -28,11 +28,24 @@ describe('dirty detection', () => {
     const same: [unknown, unknown][] = [
       [new Set(['a', 'b']), new Set(['b', 'a'])],
       [new Map([['a', new Set([1])]]), new Map([['a', new Set([1])]])],
+      [new Map([['a', 1], ['b', 2]]), new Map([['b', 2], ['a', 1]])],
       [NaN, NaN],
       [2n, 2n],
       [new Date(0), new Date(0).toISOString()], // as a store that writes JSON gives it back
     ];
     for (const [now, then] of same) expect(dirtyKeys({ a: now }, { a: then })).toEqual([]);
+  });
+
+  it('one that holds itself is the same as itself only', () => {
+    const around = () => {
+      const node: { self?: unknown } = {};
+      node.self = node;
+      return new Map([['a', node]]);
+    };
+    const [one, other] = [around(), around()];
+    const set = new Set<unknown>();
+    set.add(set);
+    expect([dirtyKeys({ a: one }, { a: one }), dirtyKeys({ a: one }, { a: other }), dirtyKeys({ a: set }, { a: new Set() })]).toEqual([[], ['a'], ['a']]);
   });
 
   it('isDirty', () => {

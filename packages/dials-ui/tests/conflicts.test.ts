@@ -55,6 +55,11 @@ describe('toConflictList', () => {
     expect(list.groups.map((g) => g.label)).toEqual(['Servers', 'my-size', 'my_size']);
     const named = [{ key: 'my_size', label: 'Mine' }] as unknown as typeof fields;
     expect(toConflictList(combine(at(1), at(2)), {}, { fields: named }).groups.map((g) => g.label)).toEqual(['Servers', 'My Size', 'Mine']);
+    // Two that the app itself has named alike, and two of the same name in different places.
+    const alike = ['my_size', 'my-size'].map((key) => ({ key, label: 'Size' })) as unknown as typeof fields;
+    expect(toConflictList(combine(at(1), at(2)), {}, { fields: alike }).groups.map((g) => g.label)).toEqual(['Servers', 'Size', 'Size']);
+    const apart = (v: number) => ({ one: { 'my-size': v }, two: { my_size: v } });
+    expect(toConflictList(combine(apart(1), apart(2))).rows.map((row) => row.label)).toEqual(['One › My Size', 'Two › My Size']);
   });
 
   it('nothing to settle is ready to apply', () => {

@@ -152,6 +152,9 @@ describe('renderConflictList', () => {
     expect(wentTo).toEqual([s.view.element, s.radios()[0]]);
     expect(document.activeElement).toBe(s.radios()[0]);
     expect(s.view.element.hasAttribute('tabindex')).toBe(false);
+    s.view.element.tabIndex = 0; // the app's own
+    s.radios()[1]!.click();
+    expect(s.view.element.getAttribute('tabindex')).toBe('0');
   });
 
   it('keeps the focus inside a shadow root', () => {

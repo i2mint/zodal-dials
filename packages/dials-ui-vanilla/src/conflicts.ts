@@ -71,6 +71,8 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
   const body = el('div', { class: 'zodal-dials-conflicts-body' });
   const status = el('p', { class: 'zodal-dials-conflicts-status', role: 'status' });
   let current = list;
+  /** The list can have the focus because this made it so. */
+  let isHolding = false;
   const { onApply } = handlers;
   const apply = onApply
     ? el('button', {
@@ -145,7 +147,10 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     const near = focused === null ? [] : rowsNear(active!);
     if (focused !== null) {
       // The list itself holds the focus while the control goes, so that it does not leave the list: a popover may close on that.
-      element.tabIndex = -1;
+      if (!element.hasAttribute('tabindex')) {
+        element.tabIndex = -1;
+        isHolding = true;
+      }
       element.focus({ preventScroll: true });
     }
     let index = 0;
@@ -191,7 +196,8 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
       controls(element).find((node) => node.getAttribute('data-focus') === focused) ?? (row && controls(row)[0]) ?? controls(body)[0];
     if (!next) return; // the list keeps it
     next.focus();
-    element.removeAttribute('tabindex');
+    if (isHolding) element.removeAttribute('tabindex'); // not one that the app has set
+    isHolding = false;
   }
 
   update(list);
