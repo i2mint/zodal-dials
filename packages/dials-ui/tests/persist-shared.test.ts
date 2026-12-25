@@ -730,3 +730,154 @@ describe('undo and redo over a store that keeps what a layer lacks', () => {
     expect(store.data).toEqual({ size: 21, theme: 'dark' });
   });
 });
+
+describe('a store that fails at the wrong moment', () => {
+  it('a push during a read that fails, then an edit: the edit waits for a read, and is stored on top', async () => {
+    const s = server({ theme: 'light' });
+    const a = await tab(s);
+    s.echoes = false;
+    for (const theme of ['dark', 'blue']) {
+      a.settings.set('theme', theme);
+      await a.p.flush();
+    }
+    s.down = true;
+    s.wait.load = 5;
+    s.tell({ theme: 'dark' }); // a late echo: read
+    await tick(1);
+    s.layer = { theme: 'blue', size: 2 };
+    s.tell(s.layer); // another tab, while that read runs
+    await a.p.flush();
+    a.settings.set('lang', 'fr');
+    await a.p.flush();
+    expect([a.dirty(), s.layer]).toEqual([['lang'], { theme: 'blue', size: 2 }]);
+    s.down = false;
+    a.settings.set('lang', 'de');
+    await settle(a);
+    expect([a.layer(), a.dirty(), s.layer]).toEqual([s.layer, [], { theme: 'blue', size: 2, lang: 'de' }]);
+  });
+
+  it('a push during a save, and the read after it fails: nothing is taken for saved that is not', async () => {
+    const s = server({ theme: 'light' });
+    s.echoes = false;
+    const a = await tab(s);
+    s.wait.write = 5;
+    a.settings.set('theme', 'dark');
+    await tick(1);
+    s.tell({ theme: 'blue' });
+    await tick(5);
+    s.down = true;
+    await a.p.flush();
+    expect(a.layer()).toEqual(s.layer);
+  });
+
+  it.each(['load', 'save', 'read'])('an answer to a failed %s, a moment later, does not make it try for ever', async (what) => {
+    const s = server({ theme: 'light' });
+    s.down = what === 'load';
+    const settings = createSettingsStore(dials, {});
+    let failures = 0;
+    const p = persist(settings, s.store(), {
+      onError: async () => {
+        if (++failures > 50) return;
+        await null;
+        settings.set('size', failures);
+      },
+    });
+    await p.ready;
+    if (what === 'read') {
+      for (const theme of ['dark', 'blue']) {
+        settings.set('theme', theme);
+        await p.flush();
+      }
+      s.down = true;
+      s.tell({ theme: 'dark' });
+    } else {
+      s.down = true;
+      settings.set('lang', 'fr');
+    }
+    await p.flush();
+    await tick(5);
+    await p.flush();
+    expect(failures).toBeGreaterThan(0);
+    expect(failures).toBeLessThan(5);
+  });
+
+  it('put back while it is saved, and the next save fails: shown as not saved', async () => {
+    const s = server({ theme: 'light', lang: 'en' });
+    s.keepsMissing = () => true;
+    const a = await tab(s);
+    s.wait.answer = 5;
+    a.settings.set('theme', 'dark');
+    await tick(1);
+    a.settings.set('theme', 'light');
+    a.settings.reset('lang');
+    s.down = true;
+    await a.p.flush();
+    expect([s.layer.theme, a.layer().theme, a.dirty().sort()]).toEqual(['dark', 'light', ['lang', 'theme']]);
+    s.down = false;
+    a.settings.set('size', 3);
+    await settle(a);
+    expect([s.layer, a.dirty()]).toEqual([{ theme: 'light', size: 3 }, []]);
+  });
+});
+
+describe('what is written while it is read', () => {
+  /** A store whose reads are answered by hand, with what was stored when they began. */
+  function slowReads(s: ReturnType<typeof server>) {
+    const reads = { isSlow: false, answer: () => {} };
+    const load = async () => {
+      const layer = { ...s.layer };
+      if (reads.isSlow) await new Promise<void>((resolve) => (reads.answer = resolve));
+      return layer;
+    };
+    return { reads, store: { ...s.store(), load } };
+  }
+
+  it('a write of another tab during the first load is seen', async () => {
+    const s = server({ theme: 'light' });
+    const { reads, store } = slowReads(s);
+    reads.isSlow = true;
+    const settings = createSettingsStore(dials, {});
+    const p = persist(settings, store);
+    await tick();
+    s.put({ theme: 'dark' });
+    reads.isSlow = false;
+    reads.answer();
+    await settle({ p });
+    settings.set('size', 2);
+    await settle({ p });
+    expect([settings.getState().layer, s.layer]).toEqual([s.layer, { theme: 'dark', size: 2 }]);
+  });
+
+  it('a push that is like what was known, during an older read, is read again', async () => {
+    const s = server({ theme: 'light' });
+    s.echoes = false;
+    const { reads, store } = slowReads(s);
+    const settings = createSettingsStore(dials, {});
+    const p = persist(settings, store);
+    await p.ready;
+    settings.set('size', 2);
+    await p.flush();
+    settings.set('theme', 'dark');
+    await p.flush();
+    reads.isSlow = true;
+    s.put({ theme: 'light', size: 2 }); // another tab puts the old value back: read
+    await tick();
+    s.put({ theme: 'dark', size: 2 }); // and takes the new one again
+    reads.isSlow = false;
+    reads.answer();
+    await settle({ p });
+    expect(settings.getState().layer).toEqual({ theme: 'dark', size: 2 });
+  });
+
+  it.each([true, false])('a setting set to nothing before a load has succeeded stays so (after one that failed: %s)', async (isDown) => {
+    const s = server({ theme: 'light', size: 1 });
+    s.down = isDown;
+    const settings = createSettingsStore(dials, {});
+    const p = persist(settings, s.store(), { onError: () => {} });
+    if (isDown) await p.ready;
+    s.down = false;
+    settings.set('theme', undefined);
+    await settle({ p });
+    expect([settings.getState().layer.theme, s.layer.theme, s.layer.size]).toEqual([undefined, undefined, 1]);
+  });
+});
