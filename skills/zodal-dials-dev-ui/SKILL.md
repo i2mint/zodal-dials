@@ -136,7 +136,8 @@ secret to a `SecretRef` even from an UNMASKED resolution.
 - `recordLayerChange(before, after)` → `ChangeRecord { forward, inverse, irreversible, inverseStored }` (reversible RFC 6902 patches
   over the *serialized* layer, so UNSET survives; `irreversible` names the edited stored secrets, whose old value is not in
   the layer. Before the edit is given to a store (under `persist`: at once) undo with `inverse`; after that, with
-  `inverseStored`, which leaves them as they are, and say so); `applyLayerPatch(layer, ops)` redo/undo.
+  `inverseStored`, which leaves them as they are, and say so); `applyLayerPatch(layer, ops)` redo/undo. Give the result back with
+  `setLayer(layer, { resetsMissing: true })`, or a store that keeps what a layer lacks (a secret, a JSONC file) keeps the undone key.
 
 **The conflict list** (two peers, `combine`): `toConflictList(result, choices, { fields, sensitivityFor })` → rows, groups,
 none/some/all per side, `open`, `canApply` (drawn by `renderConflictList` in `dials-ui-vanilla`, which draws the list's texts only, never `row.conflict`); `takeSide(choices, rows, side)`; `takeAllControl(rows, side)` for a "take all" control (judged by the rows that can take the side); `applyConflicts(result,
@@ -149,7 +150,7 @@ mutation re-resolves the cascade (effective + provenance + conflicts), recompute
 validation, masks secrets, and notifies subscribers. `subscribe`/`getState` plug straight into React's
 `useSyncExternalStore`.
 - API: `getState()`, `subscribe(listener) → unsub`, `set(key, value)`, `unset(key)` (UNSET sentinel),
-  `reset(key)` (remove → lower scope re-wins), `setLayer(layer)`, `setScopes(scopes)`, `markSaved()`
+  `reset(key)` (remove → lower scope re-wins), `setLayer(layer, { resetsMissing? })`, `setScopes(scopes)`, `markSaved()`
   (clears dirty), `get(key)`, `explain(key) → KeyProvenance`.
 - `SettingsState`: `{ effective, provenance, conflicts, layer (RAW — split secrets before persisting),
   scopes, dirty, removed, validation }`. Options: `scopes?`, `layer?`, `scope?` (default `'user'`),
