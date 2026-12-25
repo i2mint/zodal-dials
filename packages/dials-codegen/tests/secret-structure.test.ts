@@ -140,8 +140,9 @@ describe('a secret setting in the JSON schema', () => {
     const like = { $ref: '#/$defs/Login' };
     const inner = z.object({ y: z.number() }).meta({ id: 'Inner' });
     const outer = z.object({ default: inner }).meta({ id: 'Outer' });
-    const schema = toJsonSchema(defineDials(z.object({ login: shared('Login'), note: z.any().default(like), outer }))) as { $defs: object };
-    expect(Object.keys(schema.$defs).sort()).toEqual(['Inner', 'Outer']);
+    const byPattern = z.looseRecord(z.string().regex(/default/), z.object({ z: z.number() }).meta({ id: 'Point' }));
+    const schema = toJsonSchema(defineDials(z.object({ login: shared('Login'), note: z.any().default(like), outer, byPattern }))) as { $defs: object };
+    expect(Object.keys(schema.$defs).sort()).toEqual(['Inner', 'Outer', 'Point']);
     expect(JSON.stringify(schema)).not.toContain(VALUE);
   });
 

@@ -93,7 +93,7 @@ function pruneDefinitions(schema: Node): void {
       visit($defs[name]);
     }
     for (const [keyword, part] of Object.entries(value)) {
-      if (keyword === 'properties' && isNode(part)) Object.values(part).forEach(visit); // named as they like, also `default`
+      if (['properties', 'patternProperties'].includes(keyword) && isNode(part)) Object.values(part).forEach(visit); // named as they like, also `default`
       else if (!DATA_KEYWORDS.includes(keyword)) visit(part);
     }
   };
