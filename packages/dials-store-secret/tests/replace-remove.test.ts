@@ -205,6 +205,14 @@ describe('a config store that holds values JSON has no form for', () => {
     await store.save!({ big: 1n as never, apiKey: 'A' });
     expect((await store.load()).big).toBe(1n);
   });
+
+  it('an edit of one is saved in a store that is edited in place', async () => {
+    const config = configStore(true, { big: 1n as never, picked: new Set(['a']) as never });
+    const provider = createSensitiveSettingsProvider({ config: config.store, secrets: createMemorySecretBackend(), sensitivityFor });
+    await provider.load();
+    await provider.save!({ big: 2n as never, picked: new Set(['a', 'b']) as never, apiKey: 'A' });
+    expect(config.data).toEqual({ big: 2n, picked: new Set(['a', 'b']) });
+  });
 });
 
 describe('a config store that hides the secrets of the same backend', () => {
