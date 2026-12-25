@@ -69,6 +69,30 @@ for (const keeps of [true, false]) {
       expect([config.data, await revealSetting(secrets, 'apiKey')]).toEqual([{ size: 20 }, 'NEW']);
     });
 
+    it.each([['set', 'NEW'], ['delete', UNSET]] as const)('stays there when the backend fails (%s), also with the next save of something else', async (method, value) => {
+      const config = configStore(keeps, HELD);
+      const secrets = createMemorySecretBackend();
+      const { store } = open(config, { ...secrets, [method]: async () => Promise.reject(new Error('locked')) });
+      await expect(store.save!({ apiKey: value })).rejects.toThrow('locked');
+      await store.save!({});
+      expect(config.data).toEqual(HELD);
+    });
+
+    it('is left where it was found when it is saved as it is', async () => {
+      const config = configStore(keeps, HELD);
+      await open(config).store.save!({ apiKey: 'OLD' });
+      expect(config.data).toEqual(HELD);
+    });
+
+    it('two saves at once: neither is lost', async () => {
+      const config = configStore(keeps, HELD);
+      const { store, secrets } = open(config);
+      await Promise.all([store.save!({ size: 21, theme: 'dark' }), store.save!({ apiKey: 'NEW' }), store.save!({ apiKey: UNSET })]);
+      expect([config.data, await secrets.has('apiKey')]).toEqual([{ size: 21, theme: 'dark' }, false]);
+      await store.save!({ apiKey: 'NEW' });
+      expect(await revealSetting(secrets, 'apiKey')).toBe('NEW');
+    });
+
     it('another secret there is left as it is', async () => {
       const config = configStore(keeps, { ...HELD, otherKey: 'OTHER' });
       await open(config).store.save!({ apiKey: 'NEW' });
@@ -76,6 +100,24 @@ for (const keeps of [true, false]) {
     });
   });
 }
+
+describe('a config store that keeps some keys in place, and writes the others whole', () => {
+  it('loses nothing but the old value', async () => {
+    let data: Layer = { apiKey: 'OLD', theme: 'dark', size: 20 };
+    const keepsMissing = (key: string) => key === 'apiKey';
+    const store: LayerStore = {
+      ...configStore(false).store,
+      keepsMissing,
+      load: async () => ({ ...data }),
+      save: async (layer) => {
+        const kept = Object.entries(data).filter(([key]) => keepsMissing(key));
+        data = Object.fromEntries([...kept.filter(([key]) => !Object.hasOwn(layer, key)), ...Object.entries(layer).filter(([, value]) => value !== UNSET)]);
+      },
+    };
+    await createSensitiveSettingsProvider({ config: store, secrets: createMemorySecretBackend(), sensitivityFor }).save!({ apiKey: 'NEW' });
+    expect(data).toEqual({ theme: 'dark', size: 20 });
+  });
+});
 
 describe('the config store is not written for a secret that it does not hold', () => {
   it('a new one, a removal, and one it cannot take out', async () => {
@@ -164,4 +206,39 @@ describe('a setting that is no longer secret', () => {
     await now.save!({ apiKey: 'NEW' });
     expect([config.data, await secrets.has('apiKey')]).toEqual([{ apiKey: 'NEW' }, false]);
   });
+
+  it('it stays in the backend when the config store does not take the new value', async () => {
+    const config = configStore(false);
+    const { store, secrets } = open(config);
+    await store.save!({ apiKey: 'OLD' });
+    const { save } = config.store;
+    config.store.save = ({ apiKey: _, ...rest }, options) => save!(rest, options);
+    const now = later(config, secrets);
+    await now.load();
+    await now.save!({ apiKey: 'NEW' });
+    expect(await revealSetting(secrets, 'apiKey')).toBe('OLD');
+  });
+
+  it('nor is a value given that it had before the config store took one', async () => {
+    let isPublic = false;
+    const config = configStore(true, { apiKey: 'OLD' });
+    const secrets = createMemorySecretBackend();
+    const store = createSensitiveSettingsProvider({ config: config.store, secrets, sensitivityFor: () => (isPublic ? 'public' : 'secret') });
+    config.fail = true;
+    await expect(store.save!({ apiKey: 'A' })).rejects.toThrow('disk full');
+    config.fail = false;
+    isPublic = true;
+    await store.save!({ apiKey: 'PUB' });
+    expect(config.data).toEqual({ apiKey: 'PUB' });
+    await store.save!({ apiKey: UNSET });
+    isPublic = false;
+    await store.save!({ apiKey: 'A' });
+    expect(await revealSetting(secrets, 'apiKey')).toBe('A');
+  });
+});
+
+it('does not say that it can be watched: it has no `subscribe`, also over a store that has', () => {
+  const watched: LayerStore = { ...configStore(false).store, getCapabilities: () => ({ readable: true, writable: true, watchable: true }), subscribe: () => () => {} };
+  const store = createSensitiveSettingsProvider({ config: watched, secrets: createMemorySecretBackend(), sensitivityFor });
+  expect([store.getCapabilities().watchable, store.subscribe]).toEqual([false, undefined]);
 });
