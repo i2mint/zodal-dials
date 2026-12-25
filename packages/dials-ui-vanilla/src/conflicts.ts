@@ -67,7 +67,7 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
   const given = Object.entries(options.messages ?? {}).filter(([, text]) => text !== undefined);
   const messages: ConflictMessages = { ...DEFAULT_CONFLICT_MESSAGES, ...Object.fromEntries(given) };
   // Radio groups are shared by name across a page, also between two copies of this package.
-  const view = Math.random().toString(36).slice(2, 8);
+  const view = String(Math.random()).slice(2, 10); // digits: letters may spell anything, also what looks like a key
   const body = el('div', { class: 'zodal-dials-conflicts-body' });
   const status = el('p', { class: 'zodal-dials-conflicts-status', role: 'status' });
   let current = list;
