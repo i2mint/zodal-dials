@@ -28,6 +28,6 @@ console.log(effective); // { 'editor.fontSize': 16, 'editor.theme': 'dark' }
 console.log(provenance['editor.theme']?.winningScope); // 'profile'
 ```
 
-It also has constraints between settings, defaults that depend on other settings, masked secrets, merge strategies per key, and patches for undo. To draw a settings panel, add [`@zodal/dials-ui`](https://www.npmjs.com/package/@zodal/dials-ui) and a renderer; to keep layers in a file or the environment, a `@zodal/dials-store-*` package.
+It also has constraints between settings, defaults that depend on other settings, masked secrets, merge strategies per key, and patches for undo. To draw a settings panel, add [`@zodal/dials-ui`](https://www.npmjs.com/package/@zodal/dials-ui) and a renderer; to keep a layer in a file, or read one from the environment, a `@zodal/dials-store-*` package.
 
 Part of the [zodal-dials](https://github.com/i2mint/zodal-dials) ecosystem.

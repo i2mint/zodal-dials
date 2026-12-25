@@ -30,7 +30,11 @@ function draw() {
     onChange: (key, value) => { user = { ...user, [key]: value }; draw(); },
     onReset: (key) => { const { [key]: _, ...rest } = user; user = rest; draw(); },
   });
+  const key = document.activeElement?.closest<HTMLElement>('[data-key]')?.dataset.key;
   document.body.replaceChildren(panel);
+  // The controls are new ones: the focus goes back to the one of the same setting.
+  const row = panel.querySelector(`[data-key="${key}"]`);
+  row?.querySelector<HTMLElement>('input:checked, input[type=range]')?.focus();
 }
 draw();
 ```

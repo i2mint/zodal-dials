@@ -23,7 +23,7 @@ const result = dials.resolve([
 ]);
 
 const form = toSettingsForm(dials, { result }); // the fields, in order, and their groups
-const states = toFieldStates(form.fields, result); // by key: the value, its source, whether it changed
+const states = toFieldStates(form.fields, result); // by key: the value, and which layer it is from
 
 for (const field of form.fields) {
   console.log(field.label, field.widget, states[field.key]?.value, states[field.key]?.source);
