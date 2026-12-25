@@ -35,11 +35,18 @@ describe('resolvePlan (zodal-dials#44)', () => {
       }),
     );
     const plan = JSON.parse(JSON.stringify(toResolvePlan(named)));
-    expect(plan.sensitivities).toEqual({ maxTokens: 'public', note: 'secret' }); // the rest is what the names say
+    expect(plan.sensitivities).toEqual({ maxTokens: 'public', apiKey: 'secret', note: 'secret' });
     const layers = [{ scope: 'user', layer: { maxTokens: 512, apiKey: 'k', note: 'n' } }];
     const result = resolvePlan(plan, layers, { maskSecrets: true });
     expect(result.effective.maxTokens).toBe(512);
     expect(result).toEqual(named.resolve(layers, { maskSecrets: true }));
+  });
+  it('takes a key named as a method of every object for one that it does not list', () => {
+    const plan = JSON.parse(JSON.stringify(toResolvePlan(dials)));
+    const layers = [{ scope: 'user', layer: { constructor: 1, toString: 'x', valueOf: ['a'] } }] as never;
+    const result = resolvePlan(plan, layers, { maskSecrets: true });
+    expect(result.effective.toString).toBe('x');
+    expect(result).toEqual(dials.resolve(layers, { maskSecrets: true }));
   });
   it('the cascade entry imports neither zod nor @zodal/core', () => {
     const seen = new Set<string>();
