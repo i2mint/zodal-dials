@@ -19,7 +19,7 @@
  * `splitBySensitivity`) before calling `save`. See the README.
  */
 
-import { applyEdits, modify, parse, parseTree, printParseErrorCode } from 'jsonc-parser';
+import { SyntaxKind, applyEdits, createScanner, modify, parse, parseTree, printParseErrorCode } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { isUnset } from '@zodal/dials-core';
 import type { Layer, LayerStore, LayerStoreCapabilities, Sensitivity } from '@zodal/dials-core';
@@ -47,6 +47,16 @@ function isPlainObject(value: unknown): boolean {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Without the comma after the only setting: once that is taken out, `{ , }` would be a syntax error. */
+function withoutLoneComma(text: string): string {
+  const members = parseTree(text)?.children ?? [];
+  if (members.length !== 1) return text;
+  const scanner = createScanner(text, true);
+  scanner.setPosition(members[0]!.offset + members[0]!.length);
+  if (scanner.scan() !== SyntaxKind.CommaToken) return text;
+  return text.slice(0, scanner.getTokenOffset()) + text.slice(scanner.getTokenOffset() + 1);
+}
+
 /** Set a key, or take it out. `modify` finds the first of several: the last counts, so that one is changed, and all are taken out. */
 function edit(text: string, key: string, value: unknown): string {
   const formattingOptions = { tabSize: 2, insertSpaces: true, eol: '\n' };
@@ -56,7 +66,10 @@ function edit(text: string, key: string, value: unknown): string {
     return applyEdits(text, [{ offset: last.offset, length: last.length, content: JSON.stringify(value) }]);
   }
   const times = value === undefined ? found.length : 1;
-  for (let i = 0; i < times; i++) text = applyEdits(text, modify(text, [key], value, { formattingOptions }));
+  for (let i = 0; i < times; i++) {
+    if (value === undefined) text = withoutLoneComma(text);
+    text = applyEdits(text, modify(text, [key], value, { formattingOptions }));
+  }
   return text;
 }
 

@@ -157,6 +157,15 @@ describe('a file that is no object any more', () => {
     expect(await load()).toEqual({ a: 1, b: 2, c: 3 });
   });
 
+  it.each(['{ "a": 1, }', '{\n  "a": 1, // mine, too\n}', '{ "a": 1 /* one, */ , }', '{ "a": 1, "a": 2, }'])('the only setting is taken out, with the comma after it: %j', async (text) => {
+    const { file, load, save } = open(text);
+    await load();
+    await save({ a: UNSET });
+    expect(file.text.replace(/\/\*.*?\*\/|\/\/.*/g, '')).not.toContain(',');
+    await save({ b: 2 });
+    expect(await load()).toEqual({ b: 2 });
+  });
+
   it('one of comments only keeps them', async () => {
     const { file, load, save } = open('// my settings\n/* none yet */\n');
     expect(await load()).toEqual({});
