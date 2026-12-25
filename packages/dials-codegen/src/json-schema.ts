@@ -4,7 +4,8 @@
  * FLAT dotted keyspace; `required` is dropped by default (a settings file is a sparse override, every
  * key optional). Of a secret setting it carries the structure only, at every depth: types, field names, titles and
  * descriptions, and which fields are required. It accepts what the setting accepts, and more. A secret setting with an id
- * of its own (`.meta({ id })`) is described as anything.
+ * of its own (`.meta({ id })`), or one that holds itself, is described as anything. With a secret among the settings, notes
+ * on the settings as a whole (`examples`, a keyword of your own) are left out too.
  */
 
 import { z } from 'zod';
@@ -50,7 +51,9 @@ const NESTED_KEYWORDS = ['items', 'additionalProperties'];
 /** The keywords that hold a list of them. */
 const LIST_KEYWORDS = ['prefixItems', 'anyOf', 'allOf'];
 /** What is copied of the settings as a whole, when one of them is secret. */
-const ROOT_KEYWORDS = ['$schema', '$id', '$defs', 'type', 'title', 'description', 'properties', 'required', 'additionalProperties'];
+const ROOT_KEYWORDS = ['$schema', '$id', '$defs', 'type', 'title', 'description', 'properties', 'required', 'additionalProperties', 'allowComments', 'allowTrailingCommas'];
+/** The keywords that hold data: what looks like a `$ref` there is none. */
+const DATA_KEYWORDS = ['default', 'const', 'enum', 'examples'];
 
 /**
  * The structure of a schema: what it allows is named here, so a keyword that is not (`default`, `const`, `enum`, `examples`,
@@ -64,6 +67,8 @@ function structureOf(schema: unknown): unknown {
   for (const key of LIST_KEYWORDS) if (Array.isArray(schema[key])) out[key] = (schema[key] as unknown[]).map(structureOf);
   // Without their values two options may be alike: "exactly one" would refuse what fits both.
   if (Array.isArray(schema.oneOf)) out.anyOf = schema.oneOf.map(structureOf);
+  // Its patterns are left out, and what they allow is not to be refused.
+  if (isNode(schema.patternProperties)) delete out.additionalProperties;
   const { properties, required } = schema;
   if (isNode(properties)) {
     out.properties = mapValues(properties, structureOf);
@@ -87,7 +92,10 @@ function pruneDefinitions(schema: Node): void {
       used.add(name);
       visit($defs[name]);
     }
-    Object.values(value).forEach(visit);
+    for (const [keyword, part] of Object.entries(value)) {
+      if (keyword === 'properties' && isNode(part)) Object.values(part).forEach(visit); // named as they like, also `default`
+      else if (!DATA_KEYWORDS.includes(keyword)) visit(part);
+    }
   };
   visit(rest);
   schema.$defs = Object.fromEntries(Object.entries($defs).filter(([name]) => used.has(name)));
@@ -118,12 +126,15 @@ export function toJsonSchema<T extends z.ZodObject<z.ZodRawShape>>(
   if (options.$id) schema.$id = options.$id;
   if (options.title) schema.title = options.title;
 
-  const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
-  if (properties) {
+  if (schema.properties) {
+    // A copy: a definition may share them.
+    const properties = { ...(schema.properties as Record<string, Node>) };
+    schema.properties = properties;
     const secrets = Object.keys(properties).filter((key) => dials.sensitivityFor(key) === 'secret');
     for (const key of secrets) properties[key] = structureOf(properties[key]) as Node;
     if (secrets.length > 0) {
       // A note on the settings as a whole (from `.meta()` on the schema) may hold values of all of them.
+      if (isNode(schema.patternProperties)) schema.additionalProperties = true;
       for (const keyword of Object.keys(schema)) if (!ROOT_KEYWORDS.includes(keyword)) delete schema[keyword];
       pruneDefinitions(schema);
     }

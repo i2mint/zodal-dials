@@ -110,6 +110,41 @@ describe('a secret setting in the JSON schema', () => {
     });
   });
 
+  it('keeps its lists and choices, and with `keepRequired` what the settings require', () => {
+    const dials = defineDials(
+      z.object({
+        login: z.object({ password: z.string(), pair: z.tuple([z.string(), z.number()]), either: z.union([z.string(), z.number()]) }).and(z.object({ user: z.string() })),
+        size: z.number(),
+      }),
+    );
+    const schema = toJsonSchema(dials, { keepRequired: true, title: 'Mine', $id: 'x' });
+    expect(schema).toMatchObject({ title: 'Mine', $id: 'x', $schema: expect.any(String), required: ['login', 'size'] });
+    const [first, second] = (schema.properties as { login: { allOf: { properties: object }[] } }).login.allOf;
+    expect(first!.properties).toEqual({
+      password: { type: 'string' },
+      pair: { type: 'array', prefixItems: [{ type: 'string' }, { type: 'number' }] },
+      either: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+    });
+    expect(second!.properties).toEqual({ user: { type: 'string' } });
+  });
+
+  it('refuses no key that only a pattern allows, of the secret or of the settings', () => {
+    const patternProperties = { '^x-': {} };
+    const dials = defineDials(z.object({ box: z.object({ token: z.string() }).meta({ patternProperties }) }).meta({ patternProperties }));
+    const schema = toJsonSchema(dials) as { additionalProperties: unknown; properties: { box: object } };
+    expect(schema.additionalProperties).toBe(true);
+    expect(schema.properties.box).not.toHaveProperty('additionalProperties');
+  });
+
+  it('data of another setting that looks like a reference keeps no definition', () => {
+    const like = { $ref: '#/$defs/Login' };
+    const inner = z.object({ y: z.number() }).meta({ id: 'Inner' });
+    const outer = z.object({ default: inner }).meta({ id: 'Outer' });
+    const schema = toJsonSchema(defineDials(z.object({ login: shared('Login'), note: z.any().default(like), outer }))) as { $defs: object };
+    expect(Object.keys(schema.$defs).sort()).toEqual(['Inner', 'Outer']);
+    expect(JSON.stringify(schema)).not.toContain(VALUE);
+  });
+
   it('leaves the shared definitions of the other settings', () => {
     const point = z.object({ x: z.number().default(1), get next() { return point.optional(); } }).meta({ id: 'Point' });
     const dials = defineDials(z.object({ from: point, to: point, login: shared('Login') }));
