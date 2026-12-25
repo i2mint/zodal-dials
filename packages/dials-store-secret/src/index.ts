@@ -13,6 +13,11 @@
  *   "as it is": what was loaded can be saved back without the placeholder taking the secret's place. Any other `SecretRef` in a layer
  *   given to `save` is an error.
  *
+ * A secret that is replaced or removed is so in both stores: the old value goes from the config store too, where it may have
+ * been written by hand, or before the setting was secret. `null` and `''` remove a secret, as `UNSET` does. A value that
+ * is given again as it was saved last is not written again: another tab may have replaced or removed the secret since. (To
+ * store it all the same, `load` first.)
+ *
  * Cross-store `save` is best-effort, not atomic: secrets are written first, so a secret-write failure
  * aborts before the visible config part is committed. A read-only config store causes `save` to throw
  * (rather than silently drop) when there is a non-secret part to persist.
@@ -23,7 +28,7 @@
  * `readable` is emptied without a look at what it holds.
  */
 
-import { isSecretRef, isUnset, makeSecretRef, splitBySensitivity } from '@zodal/dials-core';
+import { UNSET, isSecretRef, isUnset, makeSecretRef, splitBySensitivity } from '@zodal/dials-core';
 import type { Layer, LayerSaveOptions, LayerStore, LayerStoreCapabilities, SecretBackend, SecretRef, Sensitivity, SettingKey } from '@zodal/dials-core';
 
 /** An in-memory `SecretBackend` (reference implementation; dev/test). Holds string blobs in a Map. */
@@ -93,6 +98,35 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
   const shapes = new Map<SettingKey, RefShape>();
   /** The secrets this provider has seen in the backend, or put there. */
   const known = new Set<SettingKey>();
+  /** Each secret as this provider wrote it last, since the last `load`. */
+  const written = new Map<SettingKey, string>();
+  /** Secrets replaced or removed here, whose old value may still be in the config store. */
+  const replaced = new Set<SettingKey>();
+  /** Keys that are no longer secret, and whose value was still in the backend only at the last `load`. */
+  const reclassed = new Set<SettingKey>();
+
+  /** Store a secret, or take it out. */
+  async function saveSecret(key: SettingKey, value: unknown): Promise<void> {
+    if (value === undefined) return; // no value, and no removal
+    const text = isUnset(value) || value === null || value === '' ? undefined : JSON.stringify(value);
+    if (text !== undefined && written.get(key) === text) return;
+    written.delete(key); // a write that fails may have been done
+    replaced.add(key);
+    if (text === undefined) await secrets.delete(key);
+    else {
+      await secrets.set(key, text);
+      known.add(key);
+      written.set(key, text);
+    }
+  }
+
+  /** The config store as it is, and the replaced secrets whose old value is in it. */
+  async function findReplaced(now: Layer): Promise<{ held: Layer; old: SettingKey[] }> {
+    if (replaced.size === 0 || !config.save || !config.getCapabilities().readable) return { held: {}, old: [] };
+    const held = await config.load();
+    // One that is there as it was just saved was not replaced: it is left where it was found.
+    return { held, old: [...replaced].filter((key) => Object.hasOwn(held, key) && JSON.stringify(held[key]) !== JSON.stringify(now[key])) };
+  }
 
   function shapeOf(key: SettingKey, ref?: SecretRef): RefShape {
     let shape = shapes.get(key);
@@ -132,11 +166,15 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
     async load(): Promise<Layer> {
       // Copy the config store's returned object — never mutate it (we overlay masked refs onto it).
       const layer: Layer = { ...(await config.load()) };
+      written.clear();
       // Overlay a MASKED SecretRef for every secret the backend holds (never plaintext).
       for (const key of await secrets.list()) {
         // Not over a value the config store holds for a key that is no longer secret: saving back would lose it.
         known.add(key);
-        if (Object.hasOwn(layer, key) && sensitivityFor(key) !== 'secret') continue;
+        if (sensitivityFor(key) !== 'secret') {
+          if (Object.hasOwn(layer, key)) continue;
+          reclassed.add(key);
+        }
         const ref = await secrets.get(key);
         shapeOf(key, ref);
         layer[key] = ref;
@@ -172,16 +210,23 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
       }
       // Secrets first: a secret-write failure aborts before the visible config part is committed.
       // Values are JSON-encoded so object/array-valued secrets survive losslessly (see revealSetting).
-      for (const [key, value] of Object.entries(secretPart)) {
-        if (isUnset(value)) await secrets.delete(key);
-        else if (value !== undefined && value !== null) {
-          await secrets.set(key, JSON.stringify(value));
-          known.add(key);
-        }
-      }
+      for (const [key, value] of Object.entries(secretPart)) await saveSecret(key, value);
       // A secret stored before its setting was classed otherwise.
       for (const [key, value] of Object.entries(configPart)) if (isUnset(value) && known.has(key)) await secrets.delete(key);
-      if (hasConfigPart) await config.save?.(configPart, saveOptions);
+      const { held, old } = await findReplaced(secretPart);
+      const kept = old.filter((key) => config.keepsMissing?.(key));
+      // A store that is written whole gets the rest of what it holds, when the layer says nothing about that.
+      const rest = hasConfigPart || kept.length === old.length ? configPart : Object.fromEntries(Object.entries(held).filter(([key]) => !old.includes(key)));
+      if (old.length > 0) {
+        await config.save?.({ ...rest, ...Object.fromEntries(kept.map((key) => [key, UNSET])) }, { ...saveOptions, removed: [...(saveOptions?.removed ?? []), ...old] });
+      } else if (hasConfigPart) await config.save?.(configPart, saveOptions);
+      replaced.clear();
+      // Its new value is in the config store now, so the one in the backend goes.
+      for (const [key, value] of Object.entries(configPart)) {
+        if (value === undefined || isUnset(value) || !reclassed.has(key)) continue;
+        await secrets.delete(key);
+        reclassed.delete(key);
+      }
     },
   };
 }
