@@ -133,7 +133,11 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
 
   /** To tell whether a value has changed, also one that JSON has no form for: a store in memory may hold those. */
   const asText = (value: unknown): string | undefined =>
-    JSON.stringify(value, (_key, held: unknown) => (held instanceof Set || held instanceof Map ? [...held] : typeof held === 'bigint' ? `${held}n` : held));
+    JSON.stringify(value, (_key, held: unknown) => {
+      if (held instanceof Set) return { set: [...held] };
+      if (held instanceof Map) return { map: [...held] };
+      return typeof held === 'bigint' ? { bigint: String(held) } : held;
+    });
   /** The settings that the config store keeps unsaid, as the caller has them: as `load` gave them, or as they were saved since. */
   const given = new Map<SettingKey, string | undefined>();
   /** The config store as it was when this provider last looked for itself, with what it wrote since. */
@@ -273,7 +277,7 @@ export function createSensitiveSettingsProvider(options: SensitiveSettingsProvid
     } else if (hasConfigPart) await config.save?.(rest, saveOptions);
     replaced.clear();
     for (const [key, value] of news) given.set(key, asText(value));
-    if (hasConfigPart) isEmptied = false;
+    if (Object.values(rest).some((value) => value !== undefined && !isUnset(value))) isEmptied = false;
     if (looked) for (const [key, value] of Object.entries(rest)) if (value !== undefined) isUnset(value) ? delete looked[key] : (looked[key] = value);
     // A setting that is no longer secret: once the config store has its new value, the one in the backend goes.
     const moved = Object.keys(configPart).filter((key) => known.has(key) && configPart[key] !== undefined && !isUnset(configPart[key]));

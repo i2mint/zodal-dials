@@ -189,6 +189,15 @@ describe('a config store that leaves alone what is given as it was read last, as
     expect(file.data).toEqual({ theme: 'light' });
   });
 
+  it('one that was emptied gets everything also after a save that only resets', async () => {
+    const { file, store } = fileStore({ size: 20, theme: 'light' });
+    await store.load();
+    file.data = {};
+    await store.save!({ size: UNSET, apiKey: 'A' });
+    await store.save!({ size: UNSET, theme: 'light', apiKey: 'A' });
+    expect(file.data).toEqual({ theme: 'light' });
+  });
+
   it('one that was emptied gets everything', async () => {
     const { file, store } = fileStore({ size: 20 });
     const layer = await store.load();
@@ -212,6 +221,8 @@ describe('a config store that holds values JSON has no form for', () => {
     await provider.load();
     await provider.save!({ big: 2n as never, picked: new Set(['a', 'b']) as never, apiKey: 'A' });
     expect(config.data).toEqual({ big: 2n, picked: new Set(['a', 'b']) });
+    await provider.save!({ big: '2n', picked: ['a', 'b'], apiKey: 'B' });
+    expect(config.data).toEqual({ big: '2n', picked: ['a', 'b'] });
   });
 });
 
