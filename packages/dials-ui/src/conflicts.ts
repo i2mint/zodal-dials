@@ -9,7 +9,7 @@
  * `resolveConflicts`, so the list never calls settled what applying would refuse.
  */
 
-import { concealSecrets, isSecretRef, makeSecretRef, resolveConflicts } from '@zodal/dials-core';
+import { concealSecrets, isSecretRef, isUnset, makeSecretRef, resolveConflicts } from '@zodal/dials-core';
 import type { CombineConflict, CombineResult, ConflictChoice, Sensitivity, SettingKey, SettingValue } from '@zodal/dials-core';
 import { humanizeFieldName } from '@zodal/core';
 import { formatValue, optionLabel } from './display.js';
@@ -89,7 +89,7 @@ export interface ConflictListOptions {
   sensitivityFor?: (key: SettingKey) => Sensitivity;
   /** A value as text, instead of the default; `undefined` leaves it to the default. What is masked in the list is masked for it, in the value and in the conflict; it is not asked for a `SecretRef` alone. */
   format?: (value: SettingValue, conflict: CombineConflict) => string | undefined;
-  /** What a side with no value reads as. Default `'not set'`. */
+  /** What a side with no value, or that resets the setting (`UNSET`), reads as. Default `'not set'`. */
   notSet?: string;
 }
 
@@ -126,13 +126,14 @@ function messageOf(error: unknown): string {
 /** The rows, groups and progress to show for a `combine` result and the answers given so far. Answers to anything else are ignored. */
 export function toConflictList(result: Pick<CombineResult, 'conflicts'>, choices: ConflictChoices = {}, options: ConflictListOptions = {}): ConflictList {
   const sensitivityFor = sensitivityFrom(options);
-  const rows = result.conflicts.map((conflict) => toRow(conflict, answerFor(choices, conflict), options, sensitivityFor));
+  const labelOf = labelsFor(result.conflicts.map(({ path }) => path), options.fields);
+  const rows = result.conflicts.map((conflict) => toRow(conflict, answerFor(choices, conflict), options, sensitivityFor, labelOf));
   const byKey = new Map<SettingKey, ConflictRow[]>();
   for (const row of rows) {
     const key = row.conflict.path[0]!;
     byKey.set(key, [...(byKey.get(key) ?? []), row]);
   }
-  const groups = [...byKey].map(([key, own]) => ({ key, label: labelOf([key], options.fields), ...progressOf(own) }));
+  const groups = [...byKey].map(([key, own]) => ({ key, label: labelOf([key]), ...progressOf(own) }));
   const all = progressOf(rows);
   return { ...all, groups, canApply: all.open === 0 };
 }
@@ -145,7 +146,7 @@ function progressOf(rows: ConflictRow[]): ConflictProgress {
   return { rows, state: { a: state('a'), b: state('b') }, open: rows.filter((row) => row.choice === undefined).length };
 }
 
-function toRow(conflict: CombineConflict, answer: ConflictChoice, options: ConflictListOptions, sensitivityFor: ReturnType<typeof sensitivityFrom>): ConflictRow {
+function toRow(conflict: CombineConflict, answer: ConflictChoice, options: ConflictListOptions, sensitivityFor: ReturnType<typeof sensitivityFrom>, labelOf: ReturnType<typeof labelsFor>): ConflictRow {
   const { path } = conflict;
   const conceal = (value: SettingValue, by = sensitivityFor): SettingValue => {
     if (!by) return value;
@@ -179,7 +180,7 @@ function toRow(conflict: CombineConflict, answer: ConflictChoice, options: Confl
     return { source, text, ...(no === undefined ? {} : { refused: no }) };
   };
   const [a, b] = [side('a', conflict.sources[0], aText!), side('b', conflict.sources[1], bText!)];
-  const row: ConflictRow = { id: conflictId(conflict), conflict, label: labelOf(path, options.fields), a, b, choice: undefined };
+  const row: ConflictRow = { id: conflictId(conflict), conflict, label: labelOf(path), a, b, choice: undefined };
   if (answer === undefined) return row;
   if (refused !== undefined) return { ...row, refused };
   if (typed) return { ...row, choice: 'value', chosen: typedText! };
@@ -232,24 +233,46 @@ const fieldAt = (path: readonly string[], fields: ConflictListOptions['fields'] 
     return at.length === path.length && at.every((key, i) => key === path[i]);
   });
 
-/** The label of the setting and of each step below it: `Layout › Width`. */
-const labelOf = (path: readonly string[], fields: ConflictListOptions['fields']): string =>
-  path.map((key, i) => fieldAt(path.slice(0, i + 1), fields)?.label ?? humanizeFieldName(key)).join(' › ');
+/**
+ * How each of these paths is labelled: the setting and each step below it, `Layout › Width`. Keys side by side whose names
+ * read the same (`eu-1` and `eu_1`) are shown as they are.
+ */
+function labelsFor(paths: readonly (readonly string[])[], fields: ConflictListOptions['fields']): (path: readonly string[]) => string {
+  const stepAt = (path: readonly string[], i: number): string => fieldAt(path.slice(0, i + 1), fields)?.label ?? humanizeFieldName(path[i]!);
+  const placeOf = (path: readonly string[], i: number): string => JSON.stringify([...path.slice(0, i), stepAt(path, i)]);
+  /** The keys that have a label, at each place. */
+  const keysAt = new Map<string, Set<string>>();
+  for (const path of paths) {
+    path.forEach((key, i) => {
+      const place = placeOf(path, i);
+      keysAt.set(place, (keysAt.get(place) ?? new Set()).add(key));
+    });
+  }
+  return (path) =>
+    path
+      .map((key, i) => {
+        const label = stepAt(path, i);
+        const isShared = (keysAt.get(placeOf(path, i))?.size ?? 0) > 1;
+        return isShared && label === humanizeFieldName(key) ? key : label; // a label of the app's own stays
+      })
+      .join(' › ');
+}
 
 /**
  * How the values of one row read. When two that differ would read the same, all are written out in full.
  * `conflict` is the one `format` is given: its secrets concealed, as in `values`.
  */
 function textsOf(values: readonly SettingValue[], conflict: CombineConflict, field: SettingFieldConfig | undefined, options: ConflictListOptions): string[] {
+  const isNone = (value: SettingValue): boolean => value === undefined || isUnset(value);
   const plain = (value: SettingValue): string => {
-    if (value === undefined) return options.notSet ?? 'not set';
+    if (isNone(value)) return options.notSet ?? 'not set';
     if (field?.enumLabels && typeof value === 'string') return optionLabel(field, value);
     if (field && typeof value === 'number') return formatValue(field, value);
     return typeof value === 'string' && value !== '' ? value : inFull(value);
   };
   const read = values.map((value) => {
     const own = isSecretRef(value) ? value.masked : options.format?.(value, conflict);
-    return own === undefined ? { text: plain(value), full: value === undefined ? undefined : inFull(value) } : { text: own, own: true };
+    return own === undefined ? { text: plain(value), full: isNone(value) ? undefined : inFull(value) } : { text: own, own: true };
   });
   const alike = read.some((x, i) => read.some((y, j) => j < i && !x.own && !y.own && x.text === y.text && x.full !== y.full));
   return read.map(({ text, full }) => (alike ? (full ?? text) : text));

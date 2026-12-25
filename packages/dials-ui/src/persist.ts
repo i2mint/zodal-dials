@@ -48,11 +48,14 @@ const MAX_REPEATS = 2;
 
 const holds = (layer: Layer, key: string): boolean => Object.hasOwn(layer, key) && layer[key] !== undefined;
 
+/** As a store that writes JSON gives it back: a date is its text there. A bigint, for which JSON has no form, is written out. */
+const asStored = (value: unknown): string => JSON.stringify(value, (_key, held: unknown) => (typeof held === 'bigint' ? `${held}n` : held));
+
 /** Whether two layers agree on a key. `undefined` is no value: a store that writes JSON drops it. */
 function sameAt(a: Layer, b: Layer, key: string): boolean {
   if (!holds(a, key) || !holds(b, key)) return holds(a, key) === holds(b, key);
   const [x, y] = [a[key], b[key]];
-  return Object.is(x, y) || (x !== UNSET && y !== UNSET && JSON.stringify(x) === JSON.stringify(y));
+  return Object.is(x, y) || (x !== UNSET && y !== UNSET && asStored(x) === asStored(y));
 }
 
 const keysOf = (...layers: Layer[]): string[] => [...new Set(layers.flatMap((layer) => Object.keys(layer)))];

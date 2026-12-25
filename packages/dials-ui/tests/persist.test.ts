@@ -97,6 +97,22 @@ describe('persist (#35)', () => {
   });
 });
 
+describe('values that JSON has no form for', () => {
+  it('a bigint, and another Set, are saved', async () => {
+    const odd = defineDials(z.object({ big: z.bigint().default(0n), picked: z.set(z.string()).default(new Set()) }));
+    const settings = createSettingsStore(odd, { layer: {} });
+    const layers = memoryLayerStore({ big: 1n, picked: new Set(['a']) }, { echo: true });
+    const p = persist(settings, layers);
+    await p.ready;
+    settings.set('big', 2n);
+    await p.flush();
+    settings.set('picked', new Set(['a', 'b']));
+    await p.flush();
+    expect(layers.saves).toEqual([{ big: 2n, picked: new Set(['a']) }, { big: 2n, picked: new Set(['a', 'b']) }]);
+    expect(settings.getState().dirty).toEqual([]);
+  });
+});
+
 describe('reset under a store that keeps what a layer lacks (#78)', () => {
   /** As a file edited in place, or a store of secrets: only `UNSET` removes. */
   function keepingStore(initial: Layer = {}) {

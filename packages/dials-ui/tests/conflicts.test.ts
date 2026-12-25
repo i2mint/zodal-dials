@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { combine, defineDials, makeSecretRef } from '@zodal/dials-core';
+import { combine, defineDials, makeSecretRef, UNSET } from '@zodal/dials-core';
 import { applyConflicts, conflictId, takeAllControl, describeLeaves, describeSettings, takeSide, toConflictList } from '../src/index.js';
 import type { ConflictChoices } from '../src/index.js';
 
@@ -40,6 +40,21 @@ describe('toConflictList', () => {
     expect(list.groups[0]!.state).toEqual({ a: 'all', b: 'none' });
     expect(list.groups[1]!).toMatchObject({ state: { a: 'none', b: 'none' }, open: 1 });
     expect(list.rows.map((r) => [r.choice, r.chosen])).toEqual([['a', 'Light'], ['value', '250px'], [undefined, undefined], [undefined, undefined]]);
+  });
+
+  it('a side that resets the setting reads as not set', () => {
+    const result = combine({ theme: UNSET }, { theme: 'dark' });
+    expect(toConflictList(result).rows.map((r) => [r.a.text, r.b.text])).toEqual([['not set', 'dark']]);
+    expect(toConflictList(result, {}, { notSet: 'inherited' }).rows[0]!.a.text).toBe('inherited');
+  });
+
+  it('keys side by side whose names read the same are labelled as they are', () => {
+    const at = (v: number) => ({ servers: { 'eu-1': { port: v }, eu_1: { port: v }, us_1: { port: v } }, 'my-size': v, my_size: v });
+    const list = toConflictList(combine(at(1), at(2)));
+    expect(list.rows.map((r) => r.label)).toEqual(['Servers › eu-1 › Port', 'Servers › eu_1 › Port', 'Servers › Us 1 › Port', 'my-size', 'my_size']);
+    expect(list.groups.map((g) => g.label)).toEqual(['Servers', 'my-size', 'my_size']);
+    const named = [{ key: 'my_size', label: 'Mine' }] as unknown as typeof fields;
+    expect(toConflictList(combine(at(1), at(2)), {}, { fields: named }).groups.map((g) => g.label)).toEqual(['Servers', 'My Size', 'Mine']);
   });
 
   it('nothing to settle is ready to apply', () => {

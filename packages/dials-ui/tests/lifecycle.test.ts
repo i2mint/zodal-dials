@@ -13,6 +13,28 @@ describe('dirty detection', () => {
     expect(dirtyKeys({ a: 1 }, { a: 1 })).toEqual([]);
   });
 
+  it('tells apart values that JSON has no form for', () => {
+    const differ: [unknown, unknown][] = [
+      [new Set(['a', 'b']), new Set(['a'])],
+      [new Map([['a', 1]]), new Map([['a', 2]])],
+      [NaN, null],
+      [Infinity, NaN],
+      [1n, 2n],
+      [1n, '1'],
+      [{ in: [new Set([1])] }, { in: [new Set()] }],
+      [new Set(), {}],
+    ];
+    for (const [now, then] of differ) expect(dirtyKeys({ a: now }, { a: then })).toEqual(['a']);
+    const same: [unknown, unknown][] = [
+      [new Set(['a', 'b']), new Set(['b', 'a'])],
+      [new Map([['a', new Set([1])]]), new Map([['a', new Set([1])]])],
+      [NaN, NaN],
+      [2n, 2n],
+      [new Date(0), new Date(0).toISOString()], // as a store that writes JSON gives it back
+    ];
+    for (const [now, then] of same) expect(dirtyKeys({ a: now }, { a: then })).toEqual([]);
+  });
+
   it('isDirty', () => {
     expect(isDirty({ a: 1 }, { a: 2 })).toBe(true);
     expect(isDirty({ a: 1 }, { a: 1 })).toBe(false);

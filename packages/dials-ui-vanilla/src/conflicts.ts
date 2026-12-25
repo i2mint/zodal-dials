@@ -143,6 +143,11 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     const active = (element.getRootNode() as Document | ShadowRoot).activeElement;
     const focused = active && element.contains(active) ? active.getAttribute('data-focus') : null;
     const near = focused === null ? [] : rowsNear(active!);
+    if (focused !== null) {
+      // The list itself holds the focus while the control goes, so that it does not leave the list: a popover may close on that.
+      element.tabIndex = -1;
+      element.focus({ preventScroll: true });
+    }
     let index = 0;
     body.replaceChildren(
       ...(next.rows.length > 1 ? [takeAll(next, ['all'], messages.everything)] : []),
@@ -174,7 +179,7 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     return group ? idsOfRows(group) : [];
   }
 
-  /** Put the focus back where it was, or as near as the new list allows: never drop it to the page. */
+  /** Put the focus back where it was, or as near as the new list allows: never drop it to the page. The list itself has it now. */
   function restoreFocus(focused: string, near: readonly string[]): void {
     const controls = (root: Element): HTMLElement[] =>
       Array.from(root.querySelectorAll<HTMLElement>('[data-focus]')).filter((node) => !(node as HTMLButtonElement).disabled);
@@ -184,9 +189,9 @@ export function renderConflictList(list: ConflictList, handlers: ConflictHandler
     const row = [...near.map((id) => rows.get(id)), ...rows.values()].find((found) => found !== undefined && controls(found).length > 0);
     const next =
       controls(element).find((node) => node.getAttribute('data-focus') === focused) ?? (row && controls(row)[0]) ?? controls(body)[0];
-    if (next) return next.focus();
-    element.tabIndex = -1;
-    element.focus();
+    if (!next) return; // the list keeps it
+    next.focus();
+    element.removeAttribute('tabindex');
   }
 
   update(list);
