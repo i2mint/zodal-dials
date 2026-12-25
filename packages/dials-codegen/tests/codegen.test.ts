@@ -1,7 +1,7 @@
 /** Tests for codegen: JSON Schema emit, AI prompt, and the CLI helpers (provenance + secret masking). */
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { defineDials } from '@zodal/dials-core';
+import { UNSET, defineDials } from '@zodal/dials-core';
 import { toJsonSchema, toPrompt, runCli, coerceByType } from '../src/index.js';
 
 const dials = defineDials(
@@ -100,8 +100,8 @@ describe('CLI', () => {
     expect(runCli(['set', 'editor.fontSize', 'abc'], ctx()).output).toMatch(/invalid value/);
   });
 
-  it('unset removes a key from the layer', () => {
+  it('unset marks a key as unset in the layer', () => {
     const { layer } = runCli(['unset', 'editor.fontSize'], ctx());
-    expect('editor.fontSize' in layer).toBe(false);
+    expect(layer['editor.fontSize']).toBe(UNSET);
   });
 });

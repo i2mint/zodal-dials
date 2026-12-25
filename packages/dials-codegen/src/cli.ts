@@ -2,11 +2,13 @@
  * Headless CLI helpers for zodal-dials — the logic behind a `dials get|set|list|unset` command,
  * pure and IO-free (the consumer wires stores + argv + stdout). `list --show-origin` surfaces the
  * cascade's PROVENANCE per key (the differentiator, à la `git config --show-origin`). Secrets are
- * always shown masked. `set`/`unset` return a NEW editable layer; they never mutate the input.
+ * always shown masked, and a refused `set` of one names the key only. `set`/`unset` return a NEW editable layer; they
+ * never mutate the input. `unset` marks the key `UNSET` in it, so that saving the layer removes it, also from a store that
+ * keeps what a layer lacks (a JSONC file, a secret).
  */
 
 import type { z } from 'zod';
-import { baseType, getObjectShape, isSecretRef } from '@zodal/dials-core';
+import { UNSET, baseType, getObjectShape, isSecretRef } from '@zodal/dials-core';
 import type { DialsDefinition, Layer, ScopedLayer, SettingKey } from '@zodal/dials-core';
 
 export interface CliContext<T extends z.ZodObject<z.ZodRawShape>> {
@@ -64,9 +66,12 @@ function formatValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
+function stackOf<T extends z.ZodObject<z.ZodRawShape>>(ctx: CliContext<T>): ScopedLayer[] {
+  return [...(ctx.stack ?? []), { scope: ctx.scope ?? 'user', layer: ctx.layer }];
+}
+
 function resolveContext<T extends z.ZodObject<z.ZodRawShape>>(ctx: CliContext<T>): ReturnType<DialsDefinition<T>['resolve']> {
-  const stack: ScopedLayer[] = [...(ctx.stack ?? []), { scope: ctx.scope ?? 'user', layer: ctx.layer }];
-  return ctx.dials.resolve(stack, { maskSecrets: true });
+  return ctx.dials.resolve(stackOf(ctx), { maskSecrets: true });
 }
 
 export interface ListOptions {
@@ -97,7 +102,10 @@ export function formatGet<T extends z.ZodObject<z.ZodRawShape>>(ctx: CliContext<
   const result = resolveContext(ctx);
   const prov = result.provenance[key];
   if (!prov) return `${key} is unset`;
-  const shadow = prov.shadowed.length > 0 ? ` [shadows ${prov.shadowed.map((s) => s.scope).join(', ')}]` : '';
+  // A layer that unsets the key has no value to shadow; the text `UNSET` is one.
+  const isText = (scope: string) => stackOf(ctx).some((one) => one.scope === scope && one.layer[key] === 'UNSET');
+  const shadowed = prov.shadowed.filter((s) => s.value !== 'UNSET' || isText(s.scope));
+  const shadow = shadowed.length > 0 ? ` [shadows ${shadowed.map((s) => s.scope).join(', ')}]` : '';
   return `${key} = ${formatValue(result.effective[key])}\t(${prov.winningScope}${prov.managed ? ', policy' : ''})${shadow}`;
 }
 
@@ -123,30 +131,28 @@ export function runCli<T extends z.ZodObject<z.ZodRawShape>>(argv: string[], ctx
       const [key, raw] = positional;
       if (key === undefined || raw === undefined) return { output: 'usage: set <key> <value>', layer };
       if (!ctx.dials.keys.includes(key)) return { output: `unknown setting: ${key}`, layer };
+      const isSecret = ctx.dials.sensitivityFor(key) === 'secret';
+      const refuse = (why: string): RunCliResult => ({ output: `invalid value for ${key}${isSecret ? '' : `: ${why}`}`, layer });
       let value: unknown;
       try {
         value = coerceByType(typeOf(ctx.dials, key), raw);
       } catch (error) {
-        return { output: `invalid value for ${key}: ${(error as Error).message}`, layer };
+        return refuse((error as Error).message);
       }
       // Validate the coerced value against the field schema (rejects out-of-enum / out-of-range).
       const field = getObjectShape(ctx.dials.schema)[key];
       if (field) {
         const parsed = field.safeParse(value);
-        if (!parsed.success) {
-          return { output: `invalid value for ${key}: ${parsed.error.issues[0]?.message ?? 'validation failed'}`, layer };
-        }
+        if (!parsed.success) return refuse(parsed.error.issues[0]?.message ?? 'validation failed');
       }
       // Never echo a secret's value back to stdout/history — confirm with a mask.
-      const shown = ctx.dials.sensitivityFor(key) === 'secret' ? '•••• (set)' : JSON.stringify(value);
+      const shown = isSecret ? '•••• (set)' : JSON.stringify(value);
       return { output: `set ${key} = ${shown}`, layer: { ...layer, [key]: value } };
     }
     case 'unset': {
       const key = positional[0];
       if (!key) return { output: 'usage: unset <key>', layer };
-      const next = { ...layer };
-      delete next[key];
-      return { output: `unset ${key}`, layer: next };
+      return { output: `unset ${key}`, layer: { ...layer, [key]: UNSET } };
     }
     default:
       return { output: `usage: dials <list|get|set|unset> [...] (got "${command ?? ''}")`, layer };

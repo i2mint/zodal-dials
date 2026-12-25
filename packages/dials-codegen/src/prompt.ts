@@ -27,7 +27,7 @@ export function toPrompt<T extends z.ZodObject<z.ZodRawShape>>(dials: DialsDefin
   lines.push('');
   for (const field of fields) {
     let line = `- \`${field.key}\` (${field.type}`;
-    if (field.enumValues) line += `: ${field.enumValues.join(' | ')}`;
+    if (field.sensitivity !== 'secret' && field.enumValues) line += `: ${field.enumValues.join(' | ')}`;
     if (field.sensitivity !== 'secret' && field.default !== undefined) line += `, default ${JSON.stringify(field.default)}`;
     line += ')';
     if (field.sensitivity === 'secret') line += ' [secret]';
