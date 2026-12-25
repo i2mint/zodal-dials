@@ -25,6 +25,37 @@ describe('resolvePlan (zodal-dials#44)', () => {
     expect(resolvePlan(plan, stack as any, { maskSecrets: true })).toEqual(dials.resolve(stack as any, { maskSecrets: true }));
     expect(resolvePlan(plan, stack as any, { includeDefaults: false })).toEqual(dials.resolve(stack as any, { includeDefaults: false }));
   });
+  it('gives the value of a setting that is declared public under a name that says otherwise', () => {
+    const named = defineDials(
+      z.object({
+        maxTokens: z.number().default(4096).meta({ sensitivity: 'public' }),
+        apiKey: z.string().default(''),
+        size: z.number().default(1),
+        note: z.string().default('').meta({ secret: true }),
+      }),
+    );
+    const plan = JSON.parse(JSON.stringify(toResolvePlan(named)));
+    expect(plan.sensitivities).toEqual({ maxTokens: 'public', apiKey: 'secret', note: 'secret' });
+    const layers = [{ scope: 'user', layer: { maxTokens: 512, apiKey: 'k', note: 'n' } }];
+    const result = resolvePlan(plan, layers, { maskSecrets: true });
+    expect(result.effective.maxTokens).toBe(512);
+    expect(result).toEqual(named.resolve(layers, { maskSecrets: true }));
+  });
+  it('takes a key named as a method of every object for one that it does not list', () => {
+    const plan = JSON.parse(JSON.stringify(toResolvePlan(dials)));
+    const layers = [{ scope: 'user', layer: { constructor: 1, toString: 'x', valueOf: ['a'] } }] as never;
+    const result = resolvePlan(plan, layers, { maskSecrets: true });
+    expect(result.effective.toString).toBe('x');
+    expect(result).toEqual(dials.resolve(layers, { maskSecrets: true }));
+  });
+  it('masks a secret setting whatever its name is', () => {
+    const odd = defineDials(z.object({ ['__proto__']: z.string().optional().meta({ secret: true }) }));
+    const plan = toResolvePlan(odd);
+    for (const part of Object.values(plan)) expect(Object.getPrototypeOf(part)).toBe(Object.prototype);
+    const layers = ['invented 1', 'invented 2'].map((value, i) => ({ scope: `s${i}`, layer: JSON.parse(`{ "__proto__": "${value}" }`) }));
+    expect(JSON.stringify(resolvePlan(JSON.parse(JSON.stringify(plan)), layers, { maskSecrets: true }))).not.toContain('invented');
+    expect(JSON.stringify(resolvePlan(plan, layers, { maskSecrets: true }))).not.toContain('invented');
+  });
   it('the cascade entry imports neither zod nor @zodal/core', () => {
     const seen = new Set<string>();
     const walk = (file: string) => {
