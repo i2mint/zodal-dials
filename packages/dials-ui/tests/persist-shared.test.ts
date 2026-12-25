@@ -778,7 +778,7 @@ describe('a store that fails at the wrong moment', () => {
     const p = persist(settings, s.store(), {
       onError: async () => {
         if (++failures > 50) return;
-        await null;
+        for (let i = 0; i < 5; i++) await null;
         settings.set('size', failures);
       },
     });
@@ -799,6 +799,61 @@ describe('a store that fails at the wrong moment', () => {
     await p.flush();
     expect(failures).toBeGreaterThan(0);
     expect(failures).toBeLessThan(5);
+  });
+
+  it('a store that is down is not loaded for ever after a push', async () => {
+    const s = server({ theme: 'light' });
+    s.down = true;
+    const a = await tab(s);
+    s.tell({ theme: 'dark' });
+    await a.p.flush();
+    await tick(20);
+    expect(s.loads).toBeLessThan(4);
+  });
+
+  it('a change of another tab that our save wrote over is put back, also when the first read after it fails', async () => {
+    const s = server({ size: 1 });
+    s.echoes = false;
+    const a = await tab(s);
+    s.wait = { write: 5, answer: 5, push: 0 };
+    a.settings.set('theme', 'dark');
+    await tick(1);
+    s.put({ size: 2 });
+    await tick(6);
+    expect(s.layer).toEqual({ size: 1, theme: 'dark' });
+    s.down = true;
+    await a.p.flush();
+    s.down = false;
+    a.settings.set('lang', 'fr');
+    await settle(a);
+    expect([s.layer, a.layer(), a.dirty()]).toEqual([{ size: 2, theme: 'dark', lang: 'fr' }, s.layer, []]);
+  });
+
+  it('put back by an import while it is saved: a secret that the import lacks stays stored', async () => {
+    const s = server({ theme: 'light', apiKey: 'invented' });
+    s.keepsMissing = (key) => key === 'apiKey';
+    const a = await tab(s);
+    s.wait.answer = 5;
+    a.settings.set('theme', 'dark');
+    await tick(1);
+    a.settings.setLayer({ theme: 'light' });
+    await settle(a);
+    expect(s.layer).toEqual({ theme: 'light', apiKey: 'invented' });
+  });
+
+  it('a listener sees no older value while a setting is changed again and again', async () => {
+    const s = server({ size: 0 });
+    const a = await tab(s);
+    s.wait = { write: 1, answer: 1, push: 1 };
+    const seen: number[] = [];
+    a.settings.subscribe(() => seen.push(a.layer().size as number));
+    for (let size = 1; size <= 30; size++) {
+      a.settings.set('size', size);
+      await tick(size % 3);
+    }
+    await settle(a);
+    expect(seen).toEqual([...seen].sort((x, y) => x - y));
+    expect(s.layer).toEqual({ size: 30 });
   });
 
   it('put back while it is saved, and the next save fails: shown as not saved', async () => {
@@ -846,6 +901,47 @@ describe('what is written while it is read', () => {
     settings.set('size', 2);
     await settle({ p });
     expect([settings.getState().layer, s.layer]).toEqual([s.layer, { theme: 'dark', size: 2 }]);
+  });
+
+  it('a store that tells of what it loads is not read for ever', async () => {
+    const s = server({ theme: 'light' });
+    const inner = s.store();
+    const store = {
+      ...inner,
+      load: async () => {
+        const layer = await inner.load();
+        if (s.loads < 50) s.tell(layer);
+        return layer;
+      },
+    };
+    const settings = createSettingsStore(dials, {});
+    const p = persist(settings, store);
+    await settle({ p });
+    s.put({ theme: 'dark' });
+    await settle({ p });
+    settings.set('size', 2);
+    await settle({ p });
+    expect([s.loads < 10, s.layer, settings.getState().layer]).toEqual([true, { theme: 'dark', size: 2 }, s.layer]);
+  });
+
+  it('what is told during a slow read is read before an edit is saved', async () => {
+    const s = server({ theme: 'light' });
+    s.echoes = false;
+    const { reads, store } = slowReads(s);
+    const settings = createSettingsStore(dials, {});
+    const p = persist(settings, store);
+    await p.ready;
+    settings.set('theme', 'dark');
+    await p.flush();
+    reads.isSlow = true;
+    s.put({ theme: 'light' }); // the old value, put back by another tab: read
+    await tick();
+    settings.set('size', 2);
+    s.put({ theme: 'dark' }); // and taken away again
+    reads.isSlow = false;
+    reads.answer();
+    await settle({ p });
+    expect([s.layer, settings.getState().layer]).toEqual([{ theme: 'dark', size: 2 }, s.layer]);
   });
 
   it('a push that is like what was known, during an older read, is read again', async () => {

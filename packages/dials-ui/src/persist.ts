@@ -87,7 +87,7 @@ export function persist(
    */
   const report = async (err: unknown): Promise<void> => {
     onError(err);
-    await new Promise((resolve) => setTimeout(resolve));
+    await new Promise((resolve) => setTimeout(resolve)); // under fake timers, `flush` waits for these too
   };
 
   // --- What the store holds, as far as is known here.
@@ -194,6 +194,13 @@ export function persist(
   let isUnsure = false;
   /** What the store holds is to be read before the next save: a push told something that only reading can settle. */
   let mustRead = false;
+  /** What that read is to be compared with (`takeIn`), until one succeeds. */
+  let unread: { sent: Layer; before: Layer; isSaved: boolean; done?: string[]; news?: Layer } | undefined;
+
+  /** Some stores tell of what they load: read again for that, it would never end. */
+  const forgetIfRead = (found: Layer) => {
+    if (pushed && sameLayer(pushed, found)) pushed = undefined;
+  };
 
   /** Save the latest layer. Returns what was sent, and nothing when that failed. */
   const saveLatest = async (): Promise<{ sent: Layer; done: string[] } | undefined> => {
@@ -231,7 +238,11 @@ export function persist(
       applying = true;
       try {
         if (isSaved) settings.markSaved();
-        else showOver({ ...sent, ...Object.fromEntries(later.map((key) => [key, UNSET])) }, shown);
+        else {
+          // A key that only `UNSET` removes, and that a new layer lacks, was not reset.
+          const told = Object.entries(sent).filter(([key]) => Object.hasOwn(shown, key) || !keeps(key));
+          showOver(Object.fromEntries([...told, ...later.map((key) => [key, UNSET] as const)]), shown);
+        }
       } finally {
         applying = false;
       }
@@ -244,7 +255,7 @@ export function persist(
     try {
       while (!stopped && (wantsSave || pushed)) {
         const before = base ?? {};
-        const isSave = wantsSave && !mustRead;
+        const isSave = wantsSave && !pushed; // first what is told
         if (isSave) wantsSave = false;
         const saved = isSave ? await saveLatest() : undefined;
         if (!pushed) {
@@ -255,22 +266,26 @@ export function persist(
         const told = pushed;
         pushed = undefined;
         const isOld = known.some((one) => isEchoOf(told, one));
+        unread ??= { sent: saved?.sent ?? before, before, isSaved: saved !== undefined, done: saved?.done, news: saved && !isOld ? told : undefined };
         let found: Layer;
         try {
           isReading = true;
           found = await read().finally(() => (isReading = false));
           mustRead = false;
+          forgetIfRead(found);
         } catch (err) {
           // The next change (or push) reads again, before anything is saved.
-          await report(err);
           pushed ??= told;
           mustRead = true;
+          await report(err);
           wantsSave = false;
           return;
         }
         if (stopped) return;
-        const isBehind = takeIn(found, saved?.sent ?? before, before, { done: saved?.done, news: saved && !isOld ? told : undefined });
-        if (isBehind && saved && repeats++ < MAX_REPEATS) wantsSave = true;
+        const { sent, before: held, isSaved, ...more } = unread;
+        unread = undefined;
+        const isBehind = takeIn(found, sent, held, more);
+        if (isBehind && isSaved && repeats++ < MAX_REPEATS) wantsSave = true;
       }
     } finally {
       working = undefined;
@@ -294,6 +309,7 @@ export function persist(
     try {
       const found = await read();
       if (stopped) return;
+      forgetIfRead(found);
       // On top of what was read: the keys edited since, and those it lacks (but no `SecretRef`, whose secret is gone).
       const { layer: shown } = settings.getState();
       const isOurs = (key: string) => edited.has(key) || !(Object.hasOwn(found, key) || isSecretRef(shown[key]));
@@ -357,7 +373,7 @@ export function persist(
     stored = new Set([...Object.keys(layer), ...Object.keys(sending?.layer ?? {})]);
     const isOld = known.some((one) => isEchoOf(layer, one));
     // Shown at once. An edit whose save failed stays unsaved: the next change tries again, not each push.
-    if (!working && !isOld) takeIn(layer, base, base);
+    if (!working && !isOld && !mustRead) takeIn(layer, base, base);
     if (!working && !mustRead && !isOld && !isAhead) return;
     pushed = layer;
     start();
