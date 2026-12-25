@@ -58,8 +58,8 @@ export function deepClone<T>(v: T, looped = new Map<unknown, unknown>()): T {
 }
 
 /**
- * Structural deep equality for JSON-shaped values (key-order-insensitive), also of two that hold themselves. `NaN`
- * equals itself, and a hole in an array is read as `undefined`.
+ * Structural deep equality for JSON-shaped values and dates (key-order-insensitive), also of two that hold themselves.
+ * `NaN` equals itself, two dates of the same moment are equal, and a hole in an array is read as `undefined`.
  */
 export function deepEqual(a: unknown, b: unknown): boolean {
   /** The pairs compared so far: the first that differs ends it all, so one met again is equal, or about to be told. */
@@ -73,6 +73,7 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   };
   const same = (x: unknown, y: unknown): boolean => {
     if (x === y || Object.is(x, y)) return true; // `NaN` is itself; `0` and `-0` are one value
+    if (x instanceof Date && y instanceof Date) return Object.is(x.getTime(), y.getTime());
     if (Array.isArray(x) && Array.isArray(y)) {
       if (x.length !== y.length) return false;
       if (isMet(x, y)) return true;

@@ -77,7 +77,8 @@ export function defineDials<TSchema extends z.ZodObject<z.ZodRawShape>>(
   schema: TSchema,
   config: DefineDialsConfig<TSchema> = {},
 ): DialsDefinition<TSchema> {
-  const shape = getObjectShape(schema);
+  // No prototype: a key such as `constructor` is no field.
+  const shape: Record<string, z.ZodType> = Object.assign(Object.create(null), getObjectShape(schema));
   const keys = Object.keys(shape);
   const defaults = extractDefaults(schema);
 
