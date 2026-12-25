@@ -53,15 +53,19 @@ export function toResolvePlan(dials: {
   mergeStrategyFor(key: SettingKey): MergeStrategy;
   sensitivityFor(key: SettingKey): Sensitivity;
 }): ResolvePlan {
-  // No prototype: a setting may be named `__proto__`.
-  const mergeStrategies: Record<SettingKey, MergeStrategy> = Object.create(null);
-  const sensitivities: Record<SettingKey, Sensitivity> = Object.create(null);
+  const mergeStrategies: [SettingKey, MergeStrategy][] = [];
+  const sensitivities: [SettingKey, Sensitivity][] = [];
   for (const key of dials.keys) {
     const m = dials.mergeStrategyFor(key);
-    if (m !== 'replace') mergeStrategies[key] = m;
+    if (m !== 'replace') mergeStrategies.push([key, m]);
     const sv = dials.sensitivityFor(key);
     // Also a secret that the name tells: a saved plan may be read by a version with other rules for names.
-    if (sv !== 'public' || secretByName(key)) sensitivities[key] = sv;
+    if (sv !== 'public' || secretByName(key)) sensitivities.push([key, sv]);
   }
-  return { defaults: JSON.parse(JSON.stringify(dials.defaults)), mergeStrategies, sensitivities };
+  return {
+    defaults: JSON.parse(JSON.stringify(dials.defaults)),
+    // From entries: a setting may be named `__proto__`. And with a prototype: a server component hands on only plain objects.
+    mergeStrategies: Object.fromEntries(mergeStrategies),
+    sensitivities: Object.fromEntries(sensitivities),
+  };
 }
