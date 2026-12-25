@@ -100,7 +100,7 @@ describe('CLI', () => {
     expect(runCli(['set', 'editor.fontSize', 'abc'], ctx()).output).toMatch(/invalid value/);
   });
 
-  it('unset removes a key from the layer', () => {
+  it('unset marks a key as unset in the layer', () => {
     const { layer } = runCli(['unset', 'editor.fontSize'], ctx());
     expect(layer['editor.fontSize']).toBe(UNSET);
   });

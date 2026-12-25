@@ -5,7 +5,7 @@ import type { Layer } from '@zodal/dials-core';
 import { createJsoncStore } from '../src/index.js';
 
 function open(text?: string) {
-  const file = { text, writes: 0, fail: false };
+  const file = { text, writes: 0, fail: false, failAfter: false };
   const store = createJsoncStore({
     path: 'settings.jsonc',
     fs: {
@@ -14,6 +14,7 @@ function open(text?: string) {
         if (file.fail) throw new Error('disk full');
         file.writes++;
         file.text = next;
+        if (file.failAfter) throw new Error('timed out');
       },
     },
   });
@@ -58,6 +59,41 @@ describe('a value changed in the file meanwhile', () => {
     expect(await load()).toEqual({ a: 2 });
   });
 
+  it.each(['', '[]', '// nothing\n', '\uFEFF'])('a file that lost all settings (now %j) is written whole too', async (now) => {
+    const { file, load, save } = open('{ "a": 1, "b": 1 }');
+    const layer = await load();
+    file.text = now;
+    await save({ ...layer, b: 2 });
+    expect(await load()).toEqual({ a: 1, b: 2 });
+  });
+
+  it('a write that was done and then failed is not taken for undone', async () => {
+    const { file, load, save } = open('{ "a": 1 }');
+    await load();
+    file.failAfter = true;
+    await expect(save({ a: 5 })).rejects.toThrow('timed out');
+    file.failAfter = false;
+    await save({ a: 1 });
+    expect(await load()).toEqual({ a: 1 });
+  });
+
+  it('a value typed again after it was unset here stays', async () => {
+    const { file, load, save } = open('{ "a": 1, "b": 1 }');
+    await load();
+    await save({ a: UNSET, b: 1 });
+    file.text = '{ "a": 7, "b": 1 }';
+    await save({ a: UNSET, b: 2 });
+    expect(await load()).toEqual({ a: 7, b: 2 });
+  });
+
+  it('a load and a save at the same time do not mix up what was read', async () => {
+    const { file, load, save } = open('{ "a": 1 }');
+    await Promise.all([load(), save({ a: 2 }), load()]);
+    await save({ a: 1 });
+    expect(await load()).toEqual({ a: 1 });
+    expect(file.writes).toBe(2);
+  });
+
   it('without a load before, everything is written', async () => {
     const { load, save } = open('{ "a": 1 }');
     await save({ a: 2, b: 3 });
@@ -75,6 +111,17 @@ describe('a file that is no object any more', () => {
     await expect(load()).rejects.toThrow(says);
     await expect(save({ lang: 'fr' })).rejects.toThrow(says);
     expect([file.text, file.writes]).toEqual([text, 0]);
+  });
+
+  it('one in which the edit would get lost is not written, and the edit is stored once it is repaired', async () => {
+    const { file, load, save } = open('{ "z": 1 }');
+    await load();
+    file.text = '{ "z": ""1" }';
+    await expect(save({ z: 1, b: 2 })).rejects.toThrow(/settings\.jsonc.*'b'/);
+    expect(file.text).toBe('{ "z": ""1" }');
+    file.text = '{ "z": "1" }';
+    await save({ z: 1, b: 2 });
+    expect(await load()).toEqual({ z: '1', b: 2 });
   });
 
   it.each(['{ "a": 1, "b": 2', '{ "a": 1 "b": 2 }', '{ "a": 1, "b": 2, }', '\uFEFF{ "a": 1, "b": 2 }'])('one that can still be read is: %j', async (text) => {

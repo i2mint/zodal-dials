@@ -20,6 +20,8 @@ describe('unset', () => {
     expect([output, layer]).toEqual(['unset size', { size: UNSET, pin: 1 }]);
     expect(before.size).toBe(20);
     expect(runCli(['get', 'size'], { dials, layer }).output).toBe('size = 14\t(default)');
+    const team = { scope: 'team', layer: { size: 'UNSET' as never } }; // a value that reads so is one
+    expect(runCli(['get', 'size'], { dials, stack: [team], layer: { size: 20 } }).output).toBe('size = 20\t(user) [shadows team, default]');
     expect(runCli(['list', '--modified'], { dials, layer }).output).not.toContain('size');
   });
 });
