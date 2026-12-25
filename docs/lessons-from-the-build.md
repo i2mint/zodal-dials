@@ -42,7 +42,7 @@ The secret-never-leaks benchmark (#5) is easy to pass on the happy path and easy
 
 - **Lossless coercion.** Coerce an env string to a number only when it round-trips (`String(Number(x)) === x`) — keep leading-zero / big-int strings as strings.
 - **Reject env-var collisions** at construction (`a.b`, `a-b` both → `A__B`).
-- **JSONC save:** reset a non-object file root before editing (don't crash); a plain `undefined` is NOT a delete (only `UNSET` deletes); `mkdir` the parent, write atomically (temp + rename), serialize concurrent saves.
+- **JSONC save:** reset a non-object file root before editing (don't crash), but never write into a file with a syntax error (an edit may take other settings with it); leave a value alone that was not changed here (the file may be newer); a plain `undefined` is NOT a delete (only `UNSET` deletes); `mkdir` the parent, write atomically (temp + rename), serialize concurrent saves.
 
 ## Process
 
