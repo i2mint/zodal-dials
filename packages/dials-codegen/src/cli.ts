@@ -8,7 +8,7 @@
  */
 
 import type { z } from 'zod';
-import { UNSET, baseType, getObjectShape, isSecretRef, isUnset } from '@zodal/dials-core';
+import { UNSET, baseType, getObjectShape, isSecretRef } from '@zodal/dials-core';
 import type { DialsDefinition, Layer, ScopedLayer, SettingKey } from '@zodal/dials-core';
 
 export interface CliContext<T extends z.ZodObject<z.ZodRawShape>> {
@@ -102,9 +102,9 @@ export function formatGet<T extends z.ZodObject<z.ZodRawShape>>(ctx: CliContext<
   const result = resolveContext(ctx);
   const prov = result.provenance[key];
   if (!prov) return `${key} is unset`;
-  // A layer that unsets the key has no value to shadow.
-  const unsets = (scope: string) => stackOf(ctx).some((one) => one.scope === scope && isUnset(one.layer[key]));
-  const shadowed = prov.shadowed.filter((s) => !unsets(s.scope));
+  // A layer that unsets the key has no value to shadow; the text `UNSET` is one.
+  const isText = (scope: string) => stackOf(ctx).some((one) => one.scope === scope && one.layer[key] === 'UNSET');
+  const shadowed = prov.shadowed.filter((s) => s.value !== 'UNSET' || isText(s.scope));
   const shadow = shadowed.length > 0 ? ` [shadows ${shadowed.map((s) => s.scope).join(', ')}]` : '';
   return `${key} = ${formatValue(result.effective[key])}\t(${prov.winningScope}${prov.managed ? ', policy' : ''})${shadow}`;
 }

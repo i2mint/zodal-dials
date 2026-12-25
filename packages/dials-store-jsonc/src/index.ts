@@ -10,9 +10,9 @@
  *
  * The file may be edited by hand while the app runs: `save` leaves a key alone whose value is the one this store read
  * or wrote last, so a value changed in the file meanwhile stays. Of a key that is there more than once, the last counts
- * and is the one that is changed; a removal takes out all. A file with a syntax error that leaves no object to read (a
- * lost brace), or that keeps a value from being changed, is not taken for an empty one: it stays as it is, and `save`
- * throws (`load` too, in the first case).
+ * and is the one that is changed; a removal takes out all. A file with a syntax error (a lost brace) is read as far as it
+ * can be, and never written: an edit could end up in the wrong place, or take other settings with it. `save` throws,
+ * naming the line, and the file stays as it is. So does `load`, when no object is left to read.
  *
  * SECURITY: a settings file is plaintext. Pass `sensitivityFor` to REDACT secret keys on save (they
  * are never written to disk); otherwise the caller MUST split secrets out (e.g. dials-core's
@@ -101,15 +101,20 @@ export function createJsoncStore(options: JsoncStoreOptions): LayerStore {
   /** Each value as this store read or wrote it last. */
   let known = new Map<string, string | undefined>();
 
-  /** The settings in a file, and nothing for one with another root (a list, a number) or without any value. */
-  function settingsIn(text: string): Layer | undefined {
+  /**
+   * The settings in a file, and nothing for one with another root (a list, a number) or without any value. A syntax error
+   * throws: for `load` only when it leaves no object to read, for `save` always.
+   */
+  function settingsIn(text: string, use: 'load' | 'save'): Layer | undefined {
     const errors: ParseError[] = [];
-    const parsed = parse(text, errors, { allowEmptyContent: true, allowTrailingComma: true }) as unknown;
-    if (isPlainObject(parsed)) return parsed as Layer;
-    if (text.trim() === '') return undefined; // also only a byte order mark
-    if (errors.length === 0) return undefined;
-    const line = text.slice(0, errors[0]!.offset).split('\n').length;
-    throw new Error(`@zodal/dials-store-jsonc: ${options.path} is no JSONC object (line ${line}: ${printParseErrorCode(errors[0]!.error)}). It was left as it is`);
+    // A byte order mark is no error.
+    const parsed = parse(text.replace(/^\uFEFF/, ' '), errors, { allowEmptyContent: true, allowTrailingComma: true }) as unknown;
+    const [error] = errors;
+    if (error && (use === 'save' || !isPlainObject(parsed))) {
+      const line = text.slice(0, error.offset).split('\n').length;
+      throw new Error(`@zodal/dials-store-jsonc: ${options.path} has a syntax error (line ${line}: ${printParseErrorCode(error.error)}). It was left as it is`);
+    }
+    return isPlainObject(parsed) ? (parsed as Layer) : undefined;
   }
 
   return {
@@ -120,21 +125,21 @@ export function createJsoncStore(options: JsoncStoreOptions): LayerStore {
     load(): Promise<Layer> {
       return inTurn(async () => {
         const text = await io.read(options.path);
-        const layer = (text === undefined ? undefined : settingsIn(text)) ?? {};
+        const layer = (text === undefined ? undefined : settingsIn(text, 'load')) ?? {};
         known = new Map(Object.entries(layer).map(([key, value]) => [key, JSON.stringify(value)]));
         return layer;
       });
     },
 
-    save(layer: Layer): Promise<void> {
+    save(given: Layer): Promise<void> {
+      const layer = { ...given }; // as it is now, not when its turn comes
       return inTurn(async () => {
         let text = (await io.read(options.path)) ?? '';
         // Reset a non-object root (array/scalar/null/empty) to an empty object so edits never throw.
-        const held = settingsIn(text);
+        const held = settingsIn(text, 'save');
         if (!held) known.clear(); // nothing is left of what was read or written: everything is written
         if (!held) text = parse(text) === undefined && text.trim() !== '' ? `${text.trimEnd()}\n{}\n` : '{}';
         const next = new Map(known);
-        const changed: string[] = [];
         for (const [key, value] of Object.entries(layer)) {
           if (sensitivityFor && sensitivityFor(key) === 'secret' && !isUnset(value)) continue; // never persist secrets; one written by hand can be removed
           let newValue: unknown;
@@ -146,16 +151,12 @@ export function createJsoncStore(options: JsoncStoreOptions): LayerStore {
             newValue = value;
           }
           const now = JSON.stringify(newValue);
+          if (now === undefined && newValue !== undefined) throw new Error(`@zodal/dials-store-jsonc: '${key}' has a value that JSON cannot hold (${typeof newValue})`);
           if (known.has(key) && known.get(key) === now) continue; // no edit: what is in the file may be newer
           next.set(key, now);
           known.delete(key); // until it is written: a write that fails may have been done
-          changed.push(key);
           text = edit(text, key, newValue);
         }
-        // A file with a mistake in it may still be read in part, and an edit then end up in the wrong place.
-        const back = settingsIn(text) ?? {};
-        const lost = changed.find((key) => JSON.stringify(back[key]) !== next.get(key));
-        if (lost !== undefined) throw new Error(`@zodal/dials-store-jsonc: ${options.path} has a syntax error, and '${lost}' cannot be changed in it. It was left as it is`);
         await io.write(options.path, text);
         known = next;
       });

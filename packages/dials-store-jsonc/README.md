@@ -19,7 +19,7 @@ await store.save?.({ 'editor.fontSize': 16 });   // comments & key order preserv
 
 The file is a **flat** map of dotted keys → values (`{"editor.fontSize": 14}`), comments allowed. Writes apply targeted `jsonc-parser` edits (comments/order/whitespace preserved), `mkdir` the parent, and write atomically (temp + rename). Saves on one store are **serialized**. The `UNSET` sentinel deletes a key; a plain `undefined` is skipped.
 
-The file may be edited by hand while the app runs. `save` leaves a value alone that is given as this store read or wrote it last, so a value changed in the file meanwhile stays. A file with a syntax error that leaves no object to read (a lost first brace) is neither read nor written: `load` and `save` throw, naming the line. `save` throws too, and writes nothing, when an error in the file keeps a value from being changed.
+The file may be edited by hand while the app runs. `save` leaves a value alone that is given as this store read or wrote it last, so a value changed in the file meanwhile stays. A file with a syntax error (a lost brace) is read as far as it can be, and not written before it is repaired: `save` throws, naming the line. `load` throws too when no object is left to read. Comments and trailing commas are no errors.
 
 | Capability | |
 |---|---|

@@ -87,11 +87,31 @@ describe('a value changed in the file meanwhile', () => {
   });
 
   it('a load and a save at the same time do not mix up what was read', async () => {
-    const { file, load, save } = open('{ "a": 1 }');
-    await Promise.all([load(), save({ a: 2 }), load()]);
-    await save({ a: 1 });
-    expect(await load()).toEqual({ a: 1 });
-    expect(file.writes).toBe(2);
+    const file = { text: '{ "a": 1 }' };
+    const slow = { ms: 0 };
+    const read = async () => {
+      const { text } = file;
+      await new Promise((resolve) => setTimeout(resolve, slow.ms));
+      return text;
+    };
+    const store = createJsoncStore({ path: 'x', fs: { read, write: async (_, text) => void (file.text = text) } });
+    slow.ms = 10;
+    const loading = store.load();
+    slow.ms = 0;
+    await Promise.all([loading, store.save!({ a: 2 })]);
+    await store.save!({ a: 1 });
+    expect(file.text).toBe('{ "a": 1 }');
+  });
+
+  it('a layer is saved as it was when it was given, and a value that JSON cannot hold is refused', async () => {
+    const { load, save } = open('{ "a": 1 }');
+    const layer: Layer = { a: 2 };
+    const saving = save(layer);
+    layer.a = 3;
+    await saving;
+    expect(await load()).toEqual({ a: 2 });
+    await expect(save({ b: (() => 1) as never })).rejects.toThrow("'b' has a value that JSON cannot hold (function)");
+    expect(await load()).toEqual({ a: 2 });
   });
 
   it('without a load before, everything is written', async () => {
@@ -113,18 +133,24 @@ describe('a file that is no object any more', () => {
     expect([file.text, file.writes]).toEqual([text, 0]);
   });
 
-  it('one in which the edit would get lost is not written, and the edit is stored once it is repaired', async () => {
-    const { file, load, save } = open('{ "z": 1 }');
+  it.each([
+    ['a lost last brace', '{ "a": 1, "b": 2', { a: 1, b: 2 }],
+    ['a lost comma', '{ "a": 1 "b": 2 }', { a: 1, b: 2 }],
+    ['a quote too many', '{ "a": ""1", "b": 2 }', undefined],
+    ['a lost brace inside', '{ "box": { "w": 1,\n  "size": 20\n}', { box: { w: 1, size: 20 } }],
+  ])('%s: it is read as far as it can be, not written, and the edit is stored once it is repaired', async (_, text, read) => {
+    const { file, load, save } = open('{ "a": 1 }');
     await load();
-    file.text = '{ "z": ""1" }';
-    await expect(save({ z: 1, b: 2 })).rejects.toThrow(/settings\.jsonc.*'b'/);
-    expect(file.text).toBe('{ "z": ""1" }');
-    file.text = '{ "z": "1" }';
-    await save({ z: 1, b: 2 });
-    expect(await load()).toEqual({ z: '1', b: 2 });
+    file.text = text;
+    if (read) expect(await load()).toEqual(read);
+    for (const layer of [{ c: 3 }, { box: { w: 2 } }, { b: UNSET }]) await expect(save(layer)).rejects.toThrow(/settings\.jsonc has a syntax error \(line \d/);
+    expect([file.text, file.writes]).toEqual([text, 0]);
+    file.text = '{ "a": 5, "b": 2 }';
+    await save({ c: 3 });
+    expect(await load()).toEqual({ a: 5, b: 2, c: 3 });
   });
 
-  it.each(['{ "a": 1, "b": 2', '{ "a": 1 "b": 2 }', '{ "a": 1, "b": 2, }', '\uFEFF{ "a": 1, "b": 2 }'])('one that can still be read is: %j', async (text) => {
+  it.each(['{ "a": 1, "b": 2, }', '\uFEFF{ "a": 1, "b": 2 }', '// mine\n{ "a": 1, /* and */ "b": 2 }'])('no error: %j', async (text) => {
     const { load, save } = open(text);
     expect(await load()).toEqual({ a: 1, b: 2 });
     await save({ a: 1, b: 2, c: 3 });
