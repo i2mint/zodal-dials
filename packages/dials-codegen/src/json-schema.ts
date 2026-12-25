@@ -2,8 +2,9 @@
  * Emit a JSON Schema for a settings surface — point a settings file's `$schema` at it and any editor
  * gives autocomplete + validation (the VS Code `settings.json` experience). The schema describes the
  * FLAT dotted keyspace; `required` is dropped by default (a settings file is a sparse override, every
- * key optional). Of a secret setting it carries the structure only, at every depth: types, field names and descriptions,
- * and no other keyword.
+ * key optional). Of a secret setting it carries the structure only, at every depth: types, field names, titles and
+ * descriptions, and which fields are required. It accepts what the setting accepts, and more. A secret setting with an id
+ * of its own (`.meta({ id })`) is described as anything.
  */
 
 import { z } from 'zod';
@@ -44,19 +45,25 @@ const mapValues = (node: Node, change: (value: unknown) => unknown): Node =>
 
 /** The keywords that are copied: none holds a value, or a rule that tells one (`pattern`, `minimum`). */
 const PLAIN_KEYWORDS = ['type', 'title', 'description', 'secret', 'sensitivity'];
-/** The keywords that hold one schema, or a list of them. */
-const NESTED_KEYWORDS = ['items', 'additionalProperties', 'prefixItems', 'anyOf', 'oneOf', 'allOf'];
+/** The keywords that hold one schema. */
+const NESTED_KEYWORDS = ['items', 'additionalProperties'];
+/** The keywords that hold a list of them. */
+const LIST_KEYWORDS = ['prefixItems', 'anyOf', 'allOf'];
+/** What is copied of the settings as a whole, when one of them is secret. */
+const ROOT_KEYWORDS = ['$schema', '$id', '$defs', 'type', 'title', 'description', 'properties', 'required', 'additionalProperties'];
 
 /**
  * The structure of a schema: what it allows is named here, so a keyword that is not (`default`, `const`, `enum`, `examples`,
- * any other of `.meta()`) is left out. A `$ref` too: that part is then described as anything.
+ * a note of `.meta()`) is left out. A `$ref` too: that part is then described as anything.
  */
 function structureOf(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(structureOf);
-  if (!isNode(schema)) return schema;
+  if (!isNode(schema)) return typeof schema === 'boolean' ? schema : {};
   const out: Node = {};
   for (const key of PLAIN_KEYWORDS) if (key in schema) out[key] = schema[key];
   for (const key of NESTED_KEYWORDS) if (key in schema) out[key] = structureOf(schema[key]);
+  for (const key of LIST_KEYWORDS) if (Array.isArray(schema[key])) out[key] = (schema[key] as unknown[]).map(structureOf);
+  // Without their values two options may be alike: "exactly one" would refuse what fits both.
+  if (Array.isArray(schema.oneOf)) out.anyOf = schema.oneOf.map(structureOf);
   const { properties, required } = schema;
   if (isNode(properties)) {
     out.properties = mapValues(properties, structureOf);
@@ -100,6 +107,12 @@ export function toJsonSchema<T extends z.ZodObject<z.ZodRawShape>>(
     schema = fallbackSchema(dials);
   }
 
+  // Settings with an id, derived from (`.describe()`, `.refine()`), are a reference to their definition: put it in place.
+  while (!schema.properties && typeof schema.$ref === 'string' && isNode(schema.$defs)) {
+    const { $ref, ...rest } = schema;
+    schema = { ...(rest.$defs as Record<string, Node>)[($ref as string).slice(DEFINITIONS.length)], ...rest };
+  }
+
   if (!options.keepRequired) delete schema.required;
   schema.additionalProperties = options.additionalProperties ?? false;
   if (options.$id) schema.$id = options.$id;
@@ -110,8 +123,8 @@ export function toJsonSchema<T extends z.ZodObject<z.ZodRawShape>>(
     const secrets = Object.keys(properties).filter((key) => dials.sensitivityFor(key) === 'secret');
     for (const key of secrets) properties[key] = structureOf(properties[key]) as Node;
     if (secrets.length > 0) {
-      // Values of the settings as a whole (from `.meta()` on the schema) hold the secret ones too.
-      for (const keyword of ['default', 'const', 'enum', 'examples']) delete schema[keyword];
+      // A note on the settings as a whole (from `.meta()` on the schema) may hold values of all of them.
+      for (const keyword of Object.keys(schema)) if (!ROOT_KEYWORDS.includes(keyword)) delete schema[keyword];
       pruneDefinitions(schema);
     }
     // Allow the conventional `"$schema": "…"` pointer the settings file carries, so the schema does

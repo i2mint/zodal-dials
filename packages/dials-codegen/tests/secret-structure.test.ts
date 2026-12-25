@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
 import { defineDials } from '@zodal/dials-core';
-import { toJsonSchema } from '../src/index.js';
+import { toJsonSchema, toPrompt } from '../src/index.js';
 
 const VALUE = 'INVENTED-VALUE';
 const secret = () => z.string().meta({ secret: true });
@@ -39,6 +39,7 @@ const shapes: Record<string, () => z.ZodType> = {
   'a pattern': () => secret().regex(new RegExp(`^${VALUE}$`)),
   'a start': () => secret().startsWith(VALUE),
   'examples and other notes': () => z.string().meta({ secret: true, examples: [VALUE], example: VALUE, placeholder: VALUE }),
+  'notes named as keywords': () => z.string().meta({ secret: true, items: [VALUE], anyOf: VALUE, properties: { a: VALUE } }),
   'a field named as a keyword': () => z.object({ default: secret().default(VALUE), enum: secret().default(VALUE) }),
   'one that JSON schema cannot tell': () => z.object({ token: z.literal(VALUE), when: z.date() }).default({ token: VALUE, when: new Date(0) }),
 };
@@ -55,8 +56,37 @@ describe('a secret setting in the JSON schema', () => {
   }
 
   it('nor does what is said of the settings as a whole', () => {
-    const dials = defineDials(z.object({ apiKey: z.string().optional() }).meta({ examples: [{ apiKey: VALUE }], default: { apiKey: VALUE } }));
-    expect(JSON.stringify(toJsonSchema(dials))).not.toContain(VALUE);
+    const said = { apiKey: VALUE };
+    const dials = defineDials(z.object({ apiKey: z.string().optional() }).meta({ examples: [said], default: said, example: said, title: 'All' }));
+    const schema = toJsonSchema(dials);
+    expect(JSON.stringify(schema)).not.toContain(VALUE);
+    expect(schema.title).toBe('All');
+  });
+
+  it('nor does the prompt', () => {
+    const dials = defineDials(z.object({ apiKey: z.enum([VALUE, 'other']), theme: z.enum(['light', 'dark']) }));
+    expect(toPrompt(dials)).not.toContain(VALUE);
+    expect(toPrompt(dials)).toContain('light | dark');
+  });
+
+  it.each([
+    ['described', (all: z.ZodObject) => all.describe('All of them')],
+    ['checked', (all: z.ZodObject) => all.refine(() => true)],
+    ['both', (all: z.ZodObject) => all.refine(() => true).meta({ id: 'Second' }).describe('All of them')],
+  ])('settings that have an id, and are then %s, are written as any others', (_, derive) => {
+    const all = z.object({ apiKey: z.string().default(VALUE), size: z.number() });
+    const schema = toJsonSchema(defineDials(derive(all.meta({ id: 'Settings' })) as typeof all));
+    expect(schema).toMatchObject({ type: 'object', properties: { apiKey: { type: 'string' }, size: { type: 'number' } }, additionalProperties: false });
+    expect(JSON.stringify(schema)).not.toContain(VALUE);
+    for (const gone of ['required', '$ref', '$defs']) expect(schema).not.toHaveProperty(gone);
+  });
+
+  it('accepts each of several options, also where only a value told them apart', () => {
+    const option = (kind: string) => z.object({ kind: z.literal(kind), token: z.string() });
+    const auth = toJsonSchema(defineDials(z.object({ auth: z.discriminatedUnion('kind', [option('basic'), option('bearer')]) })));
+    const { auth: given } = auth.properties as Record<string, Record<string, unknown>>;
+    expect(given).not.toHaveProperty('oneOf'); // "exactly one" refuses a value that fits both
+    expect(given!.anyOf).toHaveLength(2);
   });
 
   it('keeps its structure: types, field names, descriptions, what is required', () => {
